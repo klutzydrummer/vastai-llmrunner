@@ -30,6 +30,16 @@ API keys are never stored in files. Set `VIDEOTEST_KEY_<NAME>` (name upper-cased
 
 Redirects are not followed and request bodies are never logged. The server has no authentication of its own, so run it on a trusted network only.
 
+## Rental relay: write/delete endpoints.override.json
+
+To point the `home` endpoint (and so every `/v1/*` path) at a rental relay without a restart, write `endpoints.override.json` next to `server.py`:
+
+```json
+{"home":{"base":"http://172.19.0.1:18805/v1"}}
+```
+
+The base may also be a helper container's URL. Delete the file to go back. It is read on every request and beats `VIDEOTEST_BASE_<NAME>`, which beats `endpoints.json`; entries with `"base": null` and names not in `endpoints.json` are ignored. If the file is not valid JSON or a base is not an http(s) URL, requests get a 502 with "endpoints.override.json invalid" and are not sent anywhere (there is no fallback to llama-swap); one line is logged to stderr, without the file content. The file is git-ignored. In the container it is `/app/endpoints.override.json`.
+
 ## Container deployment (Vulkan, AMD)
 
 Two containers on the `homelab` Docker network. llama-swap publishes no host port; only the page is meant to be reached through a reverse proxy.

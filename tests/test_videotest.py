@@ -183,4 +183,66 @@ class PassThroughTest(unittest.TestCase):
         st,_=self.call('GET','/other'); self.assertEqual(st,404)
         st,_=self.call('PUT','/proxy'); self.assertEqual(st,404)
 
+class OverrideTest(unittest.TestCase):
+    """endpoints.override.json beats VIDEOTEST_BASE_HOME; read per request."""
+    def setUp(self):
+        import tempfile
+        self.env_up=Upstream(); self.ov_up=Upstream()
+        env=mock.patch.dict(os.environ,{'VIDEOTEST_BASE_HOME':self.env_up.base}); env.start(); self.addCleanup(env.stop)
+        os.environ.pop('VIDEOTEST_KEY_HOME',None)
+        td=tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup)
+        self.ov=os.path.join(td.name,'endpoints.override.json')
+        p=mock.patch.object(vt,'OVERRIDE_FILE',self.ov); p.start(); self.addCleanup(p.stop)
+        self.srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),vt.Handler)
+        threading.Thread(target=self.srv.serve_forever,daemon=True).start()
+        for s in (self.srv,self.env_up.srv,self.ov_up.srv): self.addCleanup(s.server_close); self.addCleanup(s.shutdown)
+    call=PassThroughTest.call
+    def write(self,text):
+        with open(self.ov,'w') as f: f.write(text)
+    def chat(self):
+        return self.call('POST','/v1/chat/completions',{'model':'x','messages':[]})
+
+    def test_no_file_uses_env_base(self):
+        st,_=self.chat(); self.assertEqual(st,200)
+        self.assertEqual(len(self.env_up.reqs),1); self.assertEqual(self.ov_up.reqs,[])
+
+    def test_file_beats_env(self):
+        self.write(json.dumps({'home':{'base':self.ov_up.base}}))
+        st,_=self.chat(); self.assertEqual(st,200)
+        self.assertEqual(self.ov_up.reqs[-1][:2],('POST','/v1/chat/completions'))
+        self.assertEqual(self.env_up.reqs,[])
+
+    def test_file_deleted_mid_run_goes_back_to_env(self):
+        self.write(json.dumps({'home':{'base':self.ov_up.base}}))
+        self.chat(); self.assertEqual(len(self.ov_up.reqs),1)
+        os.remove(self.ov)
+        st,_=self.chat(); self.assertEqual(st,200)
+        self.assertEqual(len(self.env_up.reqs),1); self.assertEqual(len(self.ov_up.reqs),1)
+
+    def test_invalid_file_errors_without_fallback(self):
+        for text in ('{nope',json.dumps({'home':{'base':'ftp://x/v1'}}),json.dumps(['x'])):
+            self.write(text)
+            with mock.patch.object(sys,'stderr') as err:
+                st,d=self.chat()
+                st2,_=self.call('GET','/v1/models')
+            self.assertEqual((st,st2),(502,502),text)
+            self.assertIn('endpoints.override.json invalid',d['error']['message'])
+            logged=''.join(c.args[0] for c in err.write.call_args_list)
+            self.assertIn('endpoints.override.json invalid',logged); self.assertNotIn(text,logged)
+        self.assertEqual(self.env_up.reqs,[]); self.assertEqual(self.ov_up.reqs,[])
+
+    def test_sse_streams_through_override(self):
+        self.write(json.dumps({'home':{'base':self.ov_up.base}}))
+        c=http.client.HTTPConnection('127.0.0.1',self.srv.server_address[1],timeout=10)
+        c.request('POST','/v1/chat/completions',body=json.dumps({'model':'x','messages':[],'stream':True}),
+                  headers={'Content-Type':'application/json'})
+        r=c.getresponse(); self.assertEqual(r.status,200)
+        self.assertTrue(r.getheader('Content-Type').startswith('text/event-stream'))
+        first=r.read1(65536)
+        self.assertIn(b'"n":0',first); self.assertFalse(self.ov_up.finished.is_set())
+        self.ov_up.release.set()
+        allb=first+r.read(); c.close()
+        self.assertEqual(allb.count(b'data: '),41); self.assertTrue(allb.rstrip().endswith(b'data: [DONE]'))
+        self.assertEqual(self.env_up.reqs,[])
+
 if __name__=='__main__': unittest.main()

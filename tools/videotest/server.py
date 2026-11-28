@@ -26,6 +26,58 @@ V1_ENDPOINT = {"endpoint": ["home"]}
 READ_CHUNK = 64 * 1024
 
 
+# Optional, read on every request: {"<name>": {"base": "http(s)://..."}}.
+# Beats VIDEOTEST_BASE_<NAME>, which beats endpoints.json. Not in git.
+OVERRIDE_FILE = os.path.join(HERE, "endpoints.override.json")
+
+
+class OverrideError(ValueError):
+    """endpoints.override.json exists but is unusable (never fall back)."""
+
+
+def _http_base(base):
+    u = urllib.parse.urlsplit(base) if isinstance(base, str) else None
+    return bool(u and u.scheme in ("http", "https") and u.hostname)
+
+
+def load_overrides():
+    """Return {name: base} from OVERRIDE_FILE ({} if it does not exist)."""
+    try:
+        with open(OVERRIDE_FILE) as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        reason = "unreadable (%s)" % type(e).__name__
+    else:
+        try:
+            ov = json.loads(raw)
+        except ValueError:
+            ov, reason = None, "not valid JSON"
+        else:
+            reason = None
+            if not isinstance(ov, dict):
+                reason = "top level must be an object"
+            else:
+                out = {}
+                for n, v in ov.items():
+                    if not isinstance(v, dict):
+                        reason = "entry %r must be an object" % n
+                        break
+                    b = v.get("base")
+                    if b is None:
+                        continue
+                    if not _http_base(b):
+                        reason = "base for %r must be an http(s) URL" % n
+                        break
+                    out[n] = b
+                if reason is None:
+                    return out
+    msg = "endpoints.override.json invalid: " + reason
+    sys.stderr.write("videotest: %s\n" % msg)  # never the file content
+    raise OverrideError(msg)
+
+
 def load_endpoints():
     with open(os.path.join(HERE, "endpoints.json")) as f:
         eps = json.load(f)
@@ -34,6 +86,10 @@ def load_endpoints():
         o = os.environ.get("VIDEOTEST_BASE_" + n.upper().replace("-", "_"))
         if o and v.get("base") is not None:
             v["base"] = o
+    # endpoints.override.json beats both (a rental relay writes/deletes it).
+    for n, b in load_overrides().items():
+        if n in eps:
+            eps[n]["base"] = b
     return eps
 
 
@@ -83,7 +139,10 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "app.js"), "rb") as f:
                 return self._send(200, f.read(), "text/javascript; charset=utf-8")
         if u.path == "/endpoints":
-            eps = load_endpoints()
+            try:
+                eps = load_endpoints()
+            except OverrideError as e:
+                return self._err(502, str(e))
             return self._send(200, json.dumps(
                 [{"name": n, "custom": v.get("base") is None} for n, v in eps.items()]))
         if u.path == "/models":
@@ -171,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             if length and body is None:  # drain so the connection stays sane
                 self.rfile.read(length)
-            return self._err(400, str(e))
+            return self._err(502 if isinstance(e, OverrideError) else 400, str(e))
         cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         conn = cls(host, port, timeout=TIMEOUT)
         started = False
