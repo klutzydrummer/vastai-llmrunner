@@ -18,7 +18,9 @@ Open `http://<host>:18810/` on a desktop or phone. The same-origin proxy (`POST 
 
 ## OpenAI-compatible pass-through
 
-`GET /v1/models` and `POST /v1/chat/completions` (a trailing slash is accepted) forward to the `home` endpoint through the same forwarder, so an OpenAI client such as SillyTavern's Custom (OpenAI-compatible) source can use `https://<host>/v1` as its base URL. The upstream status code and JSON body are returned unchanged. Streaming is not supported, because the forwarder returns the whole reply at once: a request with `"stream": true` gets a 400 asking you to turn streaming off. The server sets no CORS headers, so browser clients must go through a backend proxy (as TauriTavern does).
+Every `/v1/*` path, with GET, POST, PUT, PATCH, DELETE or OPTIONS, is forwarded to the `home` endpoint: `/v1/<rest>?<query>` becomes `<home base>/<rest>?<query>` (a trailing slash is dropped). So an OpenAI client such as SillyTavern's Custom (OpenAI-compatible) source can use `https://<host>/v1` as its base URL, and `/v1/completions`, `/v1/embeddings`, `/v1/audio/*` and the rest reach llama-swap too. The request body is read into memory first (up to 200 MB; larger gets a 413, a missing Content-Length on POST/PUT/PATCH gets a 411), and the client's Content-Type and Accept are passed on. For `/v1/chat/completions` the body must be JSON (else 400). As with `/proxy`, the client's Authorization header is not forwarded; a key comes only from `VIDEOTEST_KEY_HOME`.
+
+Streaming works: `"stream": true` is passed through. A reply that is `text/event-stream`, or that has no Content-Length, is relayed piece by piece and flushed as each piece arrives, with `Cache-Control: no-cache` and `X-Accel-Buffering: no` (chunked encoding for HTTP/1.1 clients, raw body plus `Connection: close` for HTTP/1.0). If the client disconnects mid-stream, the upstream connection is closed, which ends generation in llama-swap. Any other reply is returned whole with its status code and Content-Type unchanged. This applies to `/proxy` too. The server sets no CORS headers, so browser clients must go through a backend proxy (as TauriTavern does).
 
 ## Endpoints
 

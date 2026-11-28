@@ -2,9 +2,11 @@
 """Video upload test page + same-origin proxy to OpenAI-compatible endpoints.
 
 Stdlib only. Serves index.html and forwards POST /proxy and GET /models to the
-chosen endpoint. GET /v1/models and POST /v1/chat/completions are an
-OpenAI-compatible pass-through to the "home" endpoint (base URL
-https://<host>/v1), non-streaming only: a request with "stream": true gets a 400. API keys come from env VIDEOTEST_KEY_<NAME> (never files) or,
+chosen endpoint. Every /v1/* path (GET, POST, PUT, PATCH, DELETE, OPTIONS) is
+an OpenAI-compatible pass-through to the "home" endpoint (base URL
+https://<host>/v1). Streaming replies (text/event-stream, or no
+Content-Length) are relayed chunk by chunk and flushed at once, so
+"stream": true works. API keys come from env VIDEOTEST_KEY_<NAME> (never files) or,
 for the "custom" endpoint, the X-Custom-Key request header (held in memory only).
 Request/response bodies are never logged. Redirects are not followed.
 """
@@ -21,6 +23,7 @@ TIMEOUT = 300
 PORT = int(os.environ.get("VIDEOTEST_PORT", "18810"))
 # OpenAI-style paths (with or without a trailing slash) forwarded to "home".
 V1_ENDPOINT = {"endpoint": ["home"]}
+READ_CHUNK = 64 * 1024
 
 
 def load_endpoints():
@@ -85,38 +88,83 @@ class Handler(BaseHTTPRequestHandler):
                 [{"name": n, "custom": v.get("base") is None} for n, v in eps.items()]))
         if u.path == "/models":
             return self._forward("GET", "/models", q, None)
-        if u.path.rstrip("/") == "/v1/models":
-            return self._forward("GET", "/models", V1_ENDPOINT, None)
+        if self._is_v1(u.path):
+            return self._v1("GET")
         self._err(404, "not found")
 
     def do_POST(self):
         u = urllib.parse.urlsplit(self.path)
-        v1 = u.path.rstrip("/") == "/v1/chat/completions"
-        if u.path != "/proxy" and not v1:
+        if self._is_v1(u.path):
+            return self._v1("POST")
+        if u.path != "/proxy":
             return self._err(404, "not found")
-        q = V1_ENDPOINT if v1 else urllib.parse.parse_qs(u.query)
+        q = urllib.parse.parse_qs(u.query)
         try:
             n = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self._err(411, "Content-Length required")
         if n > MAX_BODY:
             return self._err(413, "body exceeds %d MB" % (MAX_BODY >> 20))
-        if not v1:
-            return self._forward("POST", "/chat/completions", q, n)
-        # The pass-through reads the body to refuse streaming: the forwarder
-        # returns the whole reply at once, which an SSE client cannot parse.
-        body = self.rfile.read(n)
-        try:
-            req = json.loads(body)
-        except ValueError:
-            return self._err(400, "body must be JSON")
-        if isinstance(req, dict) and req.get("stream"):
-            return self._err(400, "streaming is not supported here; turn streaming off")
-        self._forward("POST", "/chat/completions", q, n, body)
+        self._forward("POST", "/chat/completions", q, n)
 
-    def _forward(self, method, sub, q, length, body=None):
+    def do_PUT(self):
+        self._v1_or_404("PUT")
+
+    def do_PATCH(self):
+        self._v1_or_404("PATCH")
+
+    def do_DELETE(self):
+        self._v1_or_404("DELETE")
+
+    def do_OPTIONS(self):
+        self._v1_or_404("OPTIONS")
+
+    @staticmethod
+    def _is_v1(path):
+        return path == "/v1" or path.startswith("/v1/")
+
+    def _v1_or_404(self, method):
+        if self._is_v1(urllib.parse.urlsplit(self.path).path):
+            return self._v1(method)
+        self._err(404, "not found")
+
+    def _v1(self, method):
+        """Pass /v1/<rest> to the "home" endpoint as <base>/<rest>. The
+        request body (if any) is read into memory first, capped at MAX_BODY."""
+        u = urllib.parse.urlsplit(self.path)
+        sub = u.path[len("/v1"):].rstrip("/")
+        if u.query:
+            sub += "?" + u.query
+        cl = self.headers.get("Content-Length")
+        if cl is None:
+            if method in ("POST", "PUT", "PATCH"):
+                return self._err(411, "Content-Length required")
+            body = None
+        else:
+            try:
+                n = int(cl)
+            except ValueError:
+                return self._err(411, "Content-Length required")
+            if n > MAX_BODY:
+                return self._err(413, "body exceeds %d MB" % (MAX_BODY >> 20))
+            body = self.rfile.read(n)
+            if len(body) < n:
+                return self._err(400, "client closed during upload")
+        if body is not None and u.path.rstrip("/") == "/v1/chat/completions":
+            try:
+                json.loads(body)
+            except ValueError:
+                return self._err(400, "body must be JSON")
+        self._forward(method, sub, V1_ENDPOINT, None if body is None else len(body), body,
+                      ctype=self.headers.get("Content-Type", "application/json"),
+                      accept=self.headers.get("Accept", "application/json"))
+
+    def _forward(self, method, sub, q, length, body=None,
+                 ctype="application/json", accept="application/json"):
         """Forward to the endpoint named in q. The request body is streamed
-        from the client (length bytes) unless it was already read (body)."""
+        from the client (length bytes) unless it was already read (body).
+        A streaming reply is relayed chunk by chunk; any other reply is read
+        whole and sent with a Content-Length."""
         try:
             scheme, host, port, prefix, key = resolve(
                 (q.get("endpoint") or [""])[0], q, self.headers)
@@ -126,13 +174,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(400, str(e))
         cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         conn = cls(host, port, timeout=TIMEOUT)
+        started = False
         try:
             conn.putrequest(method, prefix + sub)
-            conn.putheader("Accept", "application/json")
+            conn.putheader("Accept", accept)
             if key:
                 conn.putheader("Authorization", "Bearer " + key)
             if length is not None:
-                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Type", ctype)
                 conn.putheader("Content-Length", str(length))
             conn.endheaders()
             if body is not None:
@@ -145,15 +194,52 @@ class Handler(BaseHTTPRequestHandler):
                 conn.send(chunk)
                 left -= len(chunk)
             r = conn.getresponse()  # 3xx are returned as-is, not followed
+            rtype = r.getheader("Content-Type", "application/json")
+            if rtype.lower().startswith("text/event-stream") or r.getheader("Content-Length") is None:
+                started = True  # headers go out now; no 502 after this point
+                return self._relay(r, rtype)
             data = r.read()
-            self._send(r.status, data, r.getheader("Content-Type", "application/json"))
+            self._send(r.status, data, rtype)
         except Exception as e:
+            if started:
+                return
             try:
                 self._err(502, "upstream error: %s" % type(e).__name__ + (": %s" % e if str(e) else ""))
             except Exception:
                 pass
         finally:
-            conn.close()
+            conn.close()  # also drops the upstream stream if the client left
+
+    def _relay(self, r, rtype):
+        """Send r's body as it arrives, flushing each piece. HTTP/1.1 clients
+        get chunked encoding; HTTP/1.0 clients get the raw body and a close."""
+        chunked = self.request_version != "HTTP/1.0"
+        self.send_response(r.status)
+        self.send_header("Content-Type", rtype)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        else:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self.end_headers()
+        try:
+            while True:
+                piece = r.read1(READ_CHUNK)  # returns as soon as any bytes arrive
+                if not piece:
+                    break
+                if chunked:
+                    piece = b"%x\r\n%s\r\n" % (len(piece), piece)
+                self.wfile.write(piece)
+                self.wfile.flush()
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (OSError, http.client.HTTPException):
+            # Client went away or upstream broke mid-stream: stop, and make
+            # sure this connection is not reused with a half-sent body.
+            self.close_connection = True
 
 
 if __name__ == "__main__":
