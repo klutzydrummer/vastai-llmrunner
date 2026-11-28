@@ -13,6 +13,13 @@ cleanup() { "$HERE/disarm-deadman.sh" --force "$ID" >/dev/null 2>&1; rm -rf "$T"
 # shellcheck disable=SC2329
 trap cleanup EXIT
 
+echo "== fake CLI: destroy without -y prompts and aborts (like vastai 1.8.3)"
+"$VASTAI" destroy instance "$ID" >"$T/noy.out" 2>&1; rc=$?
+check "no -y exits non-zero" "[ $rc != 0 ]"
+check "no -y prints the [y/N] prompt and Aborted." "grep -q 'destroy instance $ID? .*\\[y/N\\]' $T/noy.out && grep -q Aborted. $T/noy.out"
+check "no -y leaves the instance listed" "[ \"\$($VASTAI show instances --raw)\" != '[]' ]"
+check "no -y counts no attempt" "[ ! -e $FAKE_DIR/count ]"
+
 echo "== positive: destroy fails 2x then succeeds"
 "$HERE/arm-deadman.sh" "$ID" +1 >"$T/arm.out" 2>&1; cat "$T/arm.out"
 
@@ -22,6 +29,7 @@ check "inhibitor active" "systemctl --user is-active -q dummy-deadman-$ID-inhibi
 for _ in $(seq 1 90); do grep -q 'VERIFIED\|FAILED' "$LOG" 2>/dev/null && break; sleep 1; done
 check "destroy retried (2 failures logged)" "[ \"\$(grep -c 'destroy attempt .* failed' $LOG)\" = 2 ]"
 check "VERIFIED logged" "grep -q VERIFIED $LOG"
+check "deadman.sh passes -y (no Aborted. prompt in log)" "! grep -q Aborted. $LOG"
 echo "== disarm ordering: refused while listed, allowed after destroy"
 rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"   # fake instance listed again
 "$HERE/disarm-deadman.sh" "$ID" >"$T/d1.out" 2>&1; rc=$?
@@ -36,6 +44,12 @@ check "disarm succeeds after destroy" "[ $rc = 0 ]"
 check "no dummy units left" "! systemctl --user list-units --all --no-legend 'dummy-deadman*' | grep -q ."
 check "no dummy timers left" "! systemctl --user list-timers --all --no-pager | grep -q dummy-deadman"
 check "no dummy files left" "[ -z \"\$(ls $UNIT_DIR)\" ]"
+
+echo "== direct: deadman.sh destroys on the first attempt when the CLI succeeds"
+rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; : > "$LOG"
+FAKE_OK_AFTER=1 "$HERE/deadman.sh" "$ID" >/dev/null 2>&1; rc=$?
+check "exit 0 (fails if deadman.sh omits -y)" "[ $rc = 0 ]"
+check "VERIFIED on attempt 1" "grep -q 'VERIFIED.*(attempt 1)' $LOG"
 
 echo "== negative: destroy never succeeds"
 rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; : > "$LOG"

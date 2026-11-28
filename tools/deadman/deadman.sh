@@ -1,5 +1,6 @@
 #!/bin/bash
 # Destroy a Vast.ai instance and verify it is gone.
+# Passes -y: without it the CLI prompts [y/N] and aborts when run non-interactively.
 # usage: deadman.sh <instance-id>
 # env: VASTAI (CLI, default vastai), LOG (default ~/deadman.log),
 #      RETRY_SLEEP (seconds between attempts, default 30), MAX_ATTEMPTS (default 10)
@@ -20,7 +21,7 @@ listed() { # 0 if the id is still listed; a failed query counts as still listed
 
 log "fired for instance $ID"
 for ((i = 1; i <= MAX; i++)); do
-  "$V" destroy instance "$ID" >>"$LOG" 2>&1 || log "destroy attempt $i failed"
+  "$V" destroy instance "$ID" -y >>"$LOG" 2>&1 || log "destroy attempt $i failed"
   if ! listed; then
     log "VERIFIED: instance $ID not listed (attempt $i)"
     exit 0

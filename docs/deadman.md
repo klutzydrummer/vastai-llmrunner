@@ -19,7 +19,7 @@ Arming writes `vast-deadman-<id>.{service,timer}` under `~/.config/systemd/user`
 (`Persistent=true`, `AccuracySec=1s`, `RemainAfterElapse=no`), enables the timer,
 prints the `NEXT` line, and holds a sleep inhibitor
 (`vast-deadman-<id>-inhibit.service`) until the deadline.
-`deadman.sh` tries `vastai destroy instance` up to `MAX_ATTEMPTS` (10) times,
+`deadman.sh` tries `vastai destroy instance <id> -y` up to `MAX_ATTEMPTS` (10) times,
 verifies with `vastai show instances --raw | jq`, logs to `LOG`, and sends
 `notify-send` and exits 1 on failure. Env: `VASTAI`, `LOG`, `RETRY_SLEEP`,
 `MAX_ATTEMPTS`, `UNIT_PREFIX`, `UNIT_DIR`.
@@ -29,7 +29,9 @@ Always in this exact order; never disarm first:
 1. `vastai destroy instance <id> -y`. The `-y` is required: without it the
    command prompts for confirmation and aborts when run non-interactively. That
    left the instance running with the dead-man already disarmed (an unguarded
-   window) in RUN-2.
+   window) in RUN-2. In Run 2b `deadman.sh` itself still lacked `-y`: all 10
+   attempts aborted at the prompt and it logged `FAILED ... STILL LISTED`, so
+   the instance ran about 17 minutes past the manual stop. It now passes `-y`.
 2. Verify the id is absent from `vastai show instances --raw`.
 3. Only then `tools/deadman/disarm-deadman.sh <id>`.
 
@@ -38,6 +40,10 @@ the instance is still listed, or if the listing itself fails. `--force` skips th
 check (for cleanup of a dead-man whose instance is known to be gone).
 
 ## Tested vs not tested
+- The fake `vastai` (`tools/deadman/fakevast.sh`) behaves like CLI 1.8.3: a
+  `destroy instance <id>` without `-y` prints the `[y/N]` prompt and `Aborted.`,
+  exits non-zero and destroys nothing. So `test-dummy.sh` fails if `deadman.sh`
+  ever drops `-y`.
 - TESTED (awake, fake `vastai`): `tools/deadman/test-dummy.sh` covers arm, timer
   listed, unit file persisted, inhibitor active, two failed destroys then a
   verified one, disarm refused while listed and allowed after destroy, disarm leaving nothing, and a never-succeeds case exiting 1.
