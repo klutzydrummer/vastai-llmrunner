@@ -303,7 +303,43 @@ class HashCache:
         return False
 
 class StepError(Exception):
-    def __init__(self,step,msg): super().__init__(msg); self.step=step
+    """A failed step. `status` is the HTTP status llama-swap answered (None when
+    the failure was not an HTTP reply) and `body` its parsed body."""
+    def __init__(self,step,msg,status=None,body=None):
+        super().__init__(msg); self.step=step; self.status=status; self.body=body
+
+# Run 3: a coexist extract that failed with a 4xx (the prompt was larger than
+# the media model's context) was retried in swap mode, which unloaded the RP
+# mid-stream. Only a failure that a swap can fix (the media model could not
+# load or ran out of memory) may trigger one now.
+_CTX_RE=re.compile(r'request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)')
+_OOM_RE=re.compile(r'out of memory|cudaMalloc|failed to allocate|failed to load|failed to start'
+                   r'|unable to load|ggml_backend.*alloc',re.I)
+
+def classify(e):
+    """(error type, extra fields) for a StepError.
+    `context_exceeded`: the media model answered 4xx because the prompt does not
+      fit its context; extras carry `prompt_tokens` and `n_ctx` when given.
+    `client_error`: any other 4xx from the media model.
+    `load_or_oom`: llama-swap 502/503 (the upstream did not start or is not
+      ready), or OOM / load-failure text with any status. A swap may fix these.
+    `upstream_error`: anything else (e.g. a 500 without OOM text, a reply with
+      no content). No swap."""
+    st=e.status; txt=str(e); b=e.body if isinstance(e.body,dict) else {}
+    eb=b.get('error') if isinstance(b.get('error'),dict) else {}
+    if isinstance(st,int) and 400<=st<500:
+        m=_CTX_RE.search(txt)
+        if m or eb.get('type')=='exceed_context_size_error':
+            x={}
+            for k,src,i in (('prompt_tokens','n_prompt_tokens',1),('n_ctx','n_ctx',2)):
+                v=eb.get(src)
+                if isinstance(v,int): x[k]=v
+                elif m: x[k]=int(m.group(i))
+            return 'context_exceeded',x
+        return 'client_error',{}
+    if _OOM_RE.search(txt) or st in (502,503): return 'load_or_oom',{}
+    return 'upstream_error',{}
+NO_SWAP_TYPES=('context_exceeded','client_error')  # the request itself is at fault
 
 # ── the router ────────────────────────────────────────────────────────────────
 class Router:
@@ -418,10 +454,10 @@ class Router:
         if st!=200: raise StepError(step,f'unload {m}: HTTP {st} {d}')
     def load(self,m,step):
         st,d=self.ls('GET',f'/upstream/{m}/health',timeout=self.load_timeout)
-        if st!=200: raise StepError(step,f'load {m}: HTTP {st} {d}')
+        if st!=200: raise StepError(step,f'load {m}: HTTP {st} {d}',status=st,body=d)
     def chat(self,body,step,timeout=None):
         st,d=self.ls('POST','/v1/chat/completions',body,timeout=timeout or self.gen_timeout)
-        if st!=200 or not isinstance(d,dict): raise StepError(step,f'HTTP {st}: {d}')
+        if st!=200 or not isinstance(d,dict): raise StepError(step,f'HTTP {st}: {d}',status=st,body=d)
         try: return d['choices'][0]['message']['content'],d
         except (KeyError,IndexError,TypeError): raise StepError(step,'reply has no choices[0].message.content')
     def reload_rp(self,rp):
@@ -511,7 +547,13 @@ class Router:
                     res.update(ex); res['flushed']=self.flush(r.get('flush'),mm,timings)
                     return self.finish(res,mm,t0)
                 except StepError as e:
-                    # §7 OOM on coexist load: retry once in swap mode (evict RP)
+                    # §7 OOM on coexist load: retry once in swap mode (evict RP).
+                    # Only a load failure or OOM; anything else returns now and
+                    # leaves the RP alone (Run 3 context-exceeded fix).
+                    typ,x=classify(e)
+                    if typ!='load_or_oom':
+                        return self.finish(dict(res,status='failed',step=e.step,error=str(e),error_type=typ,
+                                                upstream_status=e.status,**x),mm,t0)
                     res['coexist_error']=f'{e.step}: {e}'
                     res['mode']='swap'; plan=dict(plan,mode='swap',would_evict=[rp]+[m for m in running if m not in (mm,rp)])
                     res['plan']=plan; timings.pop('extract_s',None); timings.pop('repair_s',None)
@@ -549,7 +591,8 @@ class Router:
             res.update(self.extract(req,mm,kind,timings))
             res['flushed']=self.flush(r.get('flush'),mm,timings)
         except StepError as e:
-            res.update(status='failed',step=e.step,error=str(e))
+            typ,x=classify(e)
+            res.update(status='failed',step=e.step,error=str(e),error_type=typ,upstream_status=e.status,**x)
         except Exception as e:
             res.update(status='failed',step='internal',error=f'{type(e).__name__}: {e}')
         finally:
@@ -557,7 +600,9 @@ class Router:
             if mm_touched and not same:
                 try: self._timed(timings,'unload_mm_s',lambda:self.unload(mm,'unload_mm'))
                 except Exception as e: res['unload_mm_error']=str(e)
-            if same and res.get('status')!='failed':
+            # B2: on success, or when the request itself was at fault (4xx), the
+            # media RP is still loaded and fine: keep it, no reload request
+            if same and (res.get('status')!='failed' or res.get('error_type') in NO_SWAP_TYPES):
                 res['rp_reload']={'ok':True,'attempts':0,'kept':True}
             elif rp:
                 res['rp_reload']=self._timed(timings,'reload_rp_s',lambda:self.reload_rp(rp))
@@ -574,6 +619,14 @@ class Router:
         res.setdefault('status','failed')
         res.pop('llama_timings',None) if res.get('llama_timings') is None else None
         if res['status']=='failed':
+            if res.get('error_type')=='context_exceeded':
+                n,c=res.get('prompt_tokens'),res.get('n_ctx')
+                size=f' ({n} tokens > {c})' if n is not None and c is not None else ''
+                b=err_body(f'context exceeded: the media request does not fit the media model\'s context{size}; '
+                           'send fewer frames or less text','context_exceeded',step=res.get('step'))
+                for k in ('prompt_tokens','n_ctx'):
+                    if res.get(k) is not None: b['error'][k]=res[k]
+                return 400,dict(b,rtr=res)
             return 502,dict(err_body(f'media step {res.get("step")} failed: {res.get("error")}','rtr_error',
                                      step=res.get('step')),rtr=res)
         return 200,completion(res)

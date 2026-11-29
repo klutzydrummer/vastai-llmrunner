@@ -1,6 +1,6 @@
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-import http.client,json,os,time,urllib.parse
+import http.client,json,os,re,time,urllib.parse
 
 UPSTREAM_HOST='localhost'
 UPSTREAM_PORT=8080
@@ -111,14 +111,42 @@ def get_running():
     ids=get_running_list()
     return next((m for m in ids if '@co' in m),ids[0] if ids else None)
 
+def get_known_ids():
+    """Every model id llama-swap is configured with (its unfiltered /v1/models);
+    an empty set when it cannot be read."""
+    try:
+        c=http.client.HTTPConnection(UPSTREAM_HOST,UPSTREAM_PORT,timeout=3)
+        try:
+            c.request('GET',MODELS_PATH); r=c.getresponse()
+            if r.status==200:
+                d=json.loads(r.read()).get('data')
+                return {m['id'] for m in d if isinstance(m,dict) and isinstance(m.get('id'),str)}
+        finally: c.close()
+    except: pass
+    return set()
+
+_VARIANT=re.compile(r'(@co|-nomtp|-text)$')
+def family(mid):
+    """The base id of a cfginit variant: '<name>@co', '<name>-nomtp' and
+    '<name>-text' run the same weights as '<name>'."""
+    return _VARIANT.sub('',mid or '')
+
 def resolve_model(req_model):
-    """Return the model ID that should actually be used for this request.
-    Priority: requested if already running > currently running > DEFAULT_MODEL
-    > requested as-is."""
+    """Return the model ID that should actually be used for this request, or
+    None when the request must wait (see below).
+    - the requested id is running: keep it;
+    - something else runs: rewrite to the running RP (an '@co' variant first)
+      when the requested id is empty, unknown to llama-swap (a stale or
+      placeholder id) or a variant of the same model; when it is a DIFFERENT
+      known model, return None: guard holds the request for it and never lets
+      another model answer it (Run 3: a Gemma@co chat was answered by Qwen);
+    - nothing runs: DEFAULT_MODEL, else the requested id as-is (unchanged)."""
     ids=get_running_list()
     if req_model and req_model in ids: return req_model
     running=next((m for m in ids if '@co' in m),ids[0] if ids else None)
     if running:
+        if req_model and family(req_model)!=family(running) and req_model in get_known_ids():
+            return None
         return running
     return get_default_model() or req_model
 
@@ -140,6 +168,14 @@ def wait_swap(limit=None):
         if time.time()>=end: return False
         time.sleep(SWAP_POLL_S)
     return True
+
+def wait_model(req_model,end):
+    """resolve_model, polled until it names a model or `end` (time.time()) passes.
+    Returns the target, or None after the hold ran out."""
+    while True:
+        t=resolve_model(req_model)
+        if t is not None or time.time()>=end: return t
+        time.sleep(SWAP_POLL_S)
 
 def load_props():
     try: return json.loads(open(STATUS).read())
@@ -246,6 +282,11 @@ class G(BaseHTTPRequestHandler):
     def send_busy(self):
         b=json.dumps({'error':{'message':'media swap in progress','type':'unavailable_error','code':503}}).encode()
         self.buf_send(503,[('Content-Type','application/json'),('Retry-After','10')],b)
+    def send_unavailable(self,model):
+        b=json.dumps({'error':{'message':f'requested model not available: {model!r} is not running '
+                               f'(another model is loaded); waited {SWAP_HOLD_S:g}s',
+                               'type':'model_not_available','code':503,'model':model}}).encode()
+        self.buf_send(503,[('Content-Type','application/json'),('Retry-After','10')],b)
     def send_rtr_down(self):
         # #13: RTR not listening (init.sh's watchdog restarts it): OpenAI-style JSON, not an HTML 502
         b=json.dumps({'error':{'message':'media router unavailable','type':'service_unavailable'}}).encode()
@@ -259,12 +300,16 @@ class G(BaseHTTPRequestHandler):
                 print(f'[guard] {MEDIA_MODEL} -> rtr :{RTR_PORT}',flush=True)
                 self._cors=cors_headers(self.headers.get('Origin'))
                 return self.forward(body,RTR_HOST,RTR_PORT,RTR_TIMEOUT_S,down=self.send_rtr_down)
-            if not wait_swap():
+            end=time.time()+SWAP_HOLD_S   # one hold limit covers both waits
+            if not wait_swap(max(0,end-time.time())):
                 print(f'[guard] held {SWAP_HOLD_S:g}s for a media swap; 503',flush=True)
                 return self.send_busy()
             try:
                 req=data.get('model','')
-                target=resolve_model(req)
+                target=wait_model(req,end)
+                if target is None:
+                    print(f'[guard] {req!r} not running (another model is); held {SWAP_HOLD_S:g}s; 503',flush=True)
+                    return self.send_unavailable(req)
                 if target and req!=target:
                     print(f'[guard] rewrote model {req!r} → {target!r}',flush=True)
                     data['model']=target; body=json.dumps(data).encode()

@@ -401,10 +401,34 @@ media allowed beside it plus the same 1,024 MiB (`CO_MARGIN_MB`). Otherwise it
 pass, unloads the media model and reloads the role-play model with a
 one-token request. The reload runs even when a step fails.
 
+A coexist pass that fails falls back to a swap only when the media model could
+not load or ran out of memory (llama-swap `502`/`503`, or out-of-memory /
+load-failure text). Any other failure returns at once and leaves the role-play
+model loaded. A failed pass answers with an error whose `type` is:
+
+- `context_exceeded` (HTTP `400`): the media prompt is larger than the media
+  model's context (`request (N tokens) exceeds the available context size (M
+  tokens)`); `prompt_tokens` and `n_ctx` are added when known. Send fewer frames
+  or less text. It is not retried, in either mode.
+- `rtr_error` (HTTP `502`): any other failed step, named in `step`.
+
+The `rtr` result carries `error_type` (`context_exceeded`, `client_error` for
+another 4xx, `load_or_oom`, `upstream_error`) and `upstream_status`.
+
 During a swap guard holds other generation requests until the swap ends, for
 at most `SWAP_HOLD_S` seconds (default `600`). After that the request gets
 `503` with `{"error":{"message":"media swap in progress",...}}` and a
-`Retry-After` header. If RTR is down, guard does not hold anything, and a
+`Retry-After` header.
+
+guard never lets one model answer a chat that names another. A request for a
+model that is running goes to it. When a different model is running, an empty
+id, an id llama-swap does not know (a stale or placeholder id) or a variant of
+the running model (`<name>`, `<name>@co`, `<name>-nomtp`, `<name>-text`) is
+rewritten to the running model, as before. A different model that llama-swap
+knows is held for until it is running, within the same `SWAP_HOLD_S` limit,
+then gets `503` with `{"error":{"type":"model_not_available","message":"requested
+model not available: ..."}}`. When nothing is running, the id is replaced by
+`DEFAULT_MODEL` if set, else passed on unchanged. If RTR is down, guard does not hold anything, and a
 `media-dossier` request gets `503` with
 `{"error":{"message":"media router unavailable","type":"service_unavailable"}}`.
 RTR logs to `/tmp/rtr.log`; a failure to start is logged but does not stop the

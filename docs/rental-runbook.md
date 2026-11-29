@@ -29,8 +29,8 @@ for the dead-man guard itself.
 ## During the run
 
 - Load models for the first time through llama-swap on `:8080` (over ssh), not
-  through guard: guard rewrites any requested model id to the running model,
-  so a preload request through it never loads the model you asked for.
+  through guard: while another model runs, guard holds a request for a model
+  that is not running and then answers 503 (unknown ids go to the running model).
 - Never print secrets. `HF_TOKEN` can arrive from the Vast account env; do not
   `cat` `/app/hf_token`, `/app/params.json` or the container env into logs or
   reports. (It is no longer written to `config.yaml`.)

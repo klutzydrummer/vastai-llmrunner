@@ -175,9 +175,10 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   only in its audio track got "There is no speech in the audio track" from
   Qwen Q8 through both `input_video` and `video_url` (HTTP 200). Audio has to be
   sent separately, as dossier mode does.
-- Guard rewrites the requested model id to the running model (or
-  `DEFAULT_MODEL`), so a model cannot be first-loaded by naming it through
-  guard. Loads must go through llama-swap on `:8080` directly.
+- Guard does not load models on request: while another model runs, naming a
+  different known model holds the request and then answers `503
+  model_not_available` (unknown ids are still rewritten to the running model).
+  Loads must go through llama-swap on `:8080` directly.
 - The videotest relay does not pass on the box's CORS headers; its LAN reply
   had no `Access-Control-Allow-Origin`. The public Traefik `videotest-cors`
   middleware is expected to add one [U].

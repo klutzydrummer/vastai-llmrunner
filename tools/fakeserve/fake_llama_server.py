@@ -20,6 +20,9 @@ control/env mode; default "auto"):
   error500   HTTP 500 with an OpenAI-style error body
   loading    HTTP 503 "Loading model" (also makes /health 503)
   text       plain prose, no JSON
+  ctx_exceeded  HTTP 400 "request (12315 tokens) exceeds the available context
+             size (8192 tokens)" (the message Qwen gave in Run 3)
+  oom        HTTP 500 with a CUDA out-of-memory message
 Delay: header X-Fake-Delay (seconds) or control/env delay_s, applied before replying.
 
 Run: python3 tools/fakeserve/fake_llama_server.py [--port N] [--model NAME]
@@ -39,7 +42,7 @@ from http.server import HTTPServer,BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
 HOST='127.0.0.1'  # loopback only, never configurable
-MODES=('auto','dossier','malformed','error500','loading','text')
+MODES=('auto','dossier','malformed','error500','loading','text','ctx_exceeded','oom')
 
 def canned_dossier(question_ids=None):
     """A dossier that validates against spec-v2 §1.3 schema D."""
@@ -80,6 +83,11 @@ def respond(mode,model,req,dossier=None):
     Shared with fake_llama_swap so both fakes answer the same way."""
     if mode=='error500':
         return 500,{'error':{'code':500,'message':'fake internal error','type':'server_error'}}
+    if mode=='ctx_exceeded':
+        return 400,{'error':{'code':400,'message':'request (12315 tokens) exceeds the available context size '
+                             '(8192 tokens), try increasing it','type':'invalid_request_error'}}
+    if mode=='oom':
+        return 500,{'error':{'code':500,'message':'CUDA error: out of memory (cudaMalloc failed)','type':'server_error'}}
     if mode=='loading':
         return 503,{'error':{'code':503,'message':'Loading model','type':'unavailable_error'}}
     d=copy.deepcopy(dossier) if dossier is not None else canned_dossier(question_ids(req.get('messages')))
