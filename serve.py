@@ -773,7 +773,42 @@ else:
     ub=512
 compute_total=ndev*max(nh*ub*ub*4,2*ffn*ub*4)*SAFETY
 if pdraft: compute_total+=draft_compute_bytes(nh,ffn,ub,SAFETY)
-kv_bytes=max(0,rem)-compute_total
+# Auto ctx fills VRAM (user decision after Run 3, 2026-11-28): the KV cache may
+# take what is left of min(97% of VRAM, VRAM - 1 GiB) after the weights, mmproj,
+# draft, embeddings sidecar, coexist reserve and the compute estimate, so at
+# least FILL_MIN_FREE_MB stays free. The 0.88 headroom in rem above now only
+# feeds the ubatch choice. A start that still runs out of memory is retried at
+# half the ctx (OOM retry below).
+FILL_FRACTION=0.97;FILL_MIN_FREE_MB=1024
+def fill_kv_mb(total_mb,fixed_mb,reserve_mb):
+    """MiB of VRAM the KV cache may fill: min(FILL_FRACTION of total, total -
+    FILL_MIN_FREE_MB) minus the fixed parts and the coexist reserve, never < 0."""
+    return max(0.0,min(total_mb*FILL_FRACTION,total_mb-FILL_MIN_FREE_MB)-fixed_mb-reserve_mb)
+kv_bytes=fill_kv_mb(tv,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
+# Measured KV cost per token (models.json kv_mib_per_1k -> KV_MIB_PER_1K): MiB of
+# VRAM per 1024 tokens of total ctx, taken from a real ctx sweep, so it carries
+# whatever grows with ctx besides the KV cache itself (the MTP draft's cache,
+# compute buffers). The planner's own maths undercounts Gemma 4 12B by about
+# 2.4x (8.5 vs 20.5 MiB per 1k at Q8_0, Run 3). Only used at the K/V cache type
+# it was measured with (KV_CALIB_CACHE); otherwise, and for models without one,
+# the GGUF-based maths below applies and the OOM retry is the backstop.
+KV_CALIB_CACHE='q8_0'
+def kv_calib(ct,ctv,raw):
+    """The measured MiB per 1k tokens, or 0 when unset, invalid, or measured at
+    another cache type than ct/ctv."""
+    raw=(raw or '').strip()
+    if not raw: return 0.0
+    try: v=float(raw)
+    except ValueError: v=-1.0
+    if not v>0: print(f'[serve] warn: bad KV_MIB_PER_1K={raw!r}, using the GGUF KV maths',flush=True); return 0.0
+    if ct!=KV_CALIB_CACHE or ctv!=KV_CALIB_CACHE:
+        print(f'[serve] KV_MIB_PER_1K={v} was measured at {KV_CALIB_CACHE}, cache is {ct}/{ctv}: using the GGUF KV maths',flush=True); return 0.0
+    return v
+def calib_ctx(kv_bytes,mib_per_1k):
+    """Total ctx that kv_bytes holds at the measured cost per 1k tokens."""
+    return max(0,int(kv_bytes/1048576/mib_per_1k*1024))
+kv_mib_1k=kv_calib(ct,ctv,os.environ.get('KV_MIB_PER_1K',''))
+if kv_mib_1k: print(f'[serve] KV cost {kv_mib_1k} MiB per 1k ctx (measured, KV_MIB_PER_1K)',flush=True)
 # Total context the VRAM budget holds across all slots; how it is split into
 # slots is decided further down, once the trained context is known.
 ub=int(os.environ.get('UBATCH_SIZE','0')) or ub
@@ -786,7 +821,7 @@ if mmp and os.path.isfile(mmp):
 # n_swa per extra slot, small next to the 12% headroom).
 swa_full=os.environ.get('SWA_FULL','0')=='1'
 kv_lay=kv_layout(meta,arch,nl,hd,nk)
-ctx_budget=int(os.environ.get('CTX_SIZE','0')) or max(512,(kv_ctx_budget(kv_bytes,kv_lay,eb,ub,nl,nkv,nk,hd,swa_full)//512)*512)
+ctx_budget=int(os.environ.get('CTX_SIZE','0')) or max(512,((calib_ctx(kv_bytes,kv_mib_1k) if kv_mib_1k else kv_ctx_budget(kv_bytes,kv_lay,eb,ub,nl,nkv,nk,hd,swa_full))//512)*512)
 if not co_ctx_ok(ctx_budget,pco):
     # fail the load so the caller uses the plain variant (swap) instead
     print(f'[serve] ERROR: CO_RESERVE_MB={pco:.0f} leaves ctx {ctx_budget} < {CO_MIN_RP_CTX}; '
@@ -822,24 +857,31 @@ MODEL_ID=os.environ.get('MODEL_ID','') or os.path.basename(mp).rsplit('.gguf',1)
 SLOTS_DIR='/app/slots';CTX_BUDGET_DIR='/app/ctx_budget'
 MAX_SLOTS=_int_setting('MAX_SLOTS',8,1,64)
 MIN_SLOT_CTX=2048
-# Default cap on auto (Run 2b, 2026-11-28): auto filled the KV budget with
+# Caps on auto. Run 2b (2026-11-28): auto filled the old KV budget with
 # trained-length slots, e.g. Gemma 12B ctx=3,356,672 (8 x 419,584) and Pantheon
 # ctx=1,164,288 (4 x 291,072) on an A6000, and both OOMed on compute buffers that
-# grow with ctx (8455 MiB and an MTP context of 5869 MiB) while the plan assumed
-# ~1.5 GB. AUTO_CTX_CAP bounds the total ctx and AUTO_SLOTS_CAP the slot count
-# (as AUTO_SLOTS_CAP x trained ctx) when they are left to auto; an explicit
-# CTX_SIZE lifts both, and an explicit PARALLEL or the slot slider lifts the slot
-# cap. 0 turns a cap off. models.json may set them per model.
-AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',131072,0,1<<30)
+# grow with ctx. Run 3 then measured Gemma 12B at one slot loading fine up to
+# ctx 1,703,936, so the flat 131,072 cap is gone: AUTO_CTX_CAP is now only an
+# absolute ceiling against absurd values on huge VRAM or a tiny KV cost
+# (4,194,304, provisional). AUTO_SLOTS_CAP still bounds auto to that many
+# trained-length slots. An explicit CTX_SIZE lifts both; an explicit PARALLEL or
+# the slot slider lifts the slot cap and gets the whole filled budget split
+# across its slots, which under clamp/linear/none (no extension past the trained
+# length) is bounded to slots x trained ctx so the count is honoured. 0 turns a
+# cap off. models.json may set them per model.
+AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',4194304,0,1<<30)
 AUTO_SLOTS_CAP=_int_setting('AUTO_SLOTS_CAP',2,0,64)
-def auto_budget_cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap):
+def auto_budget_cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap,mode='clamp'):
     """(budget, note): the KV budget bounded by the auto caps. Nothing changes
-    with an explicit CTX_SIZE; an explicit slot count keeps only the ctx cap."""
+    with an explicit CTX_SIZE; an explicit slot count keeps the ctx ceiling and,
+    unless mode is yarn, is bounded to want x trained ctx."""
     if explicit_ctx: return budget,''
     cap=budget;why=[]
     if ctx_cap>0 and ctx_cap<cap: cap=ctx_cap;why=[f'AUTO_CTX_CAP={ctx_cap}']
     if not want and slots_cap>0 and train>0 and slots_cap*train<cap:
         cap=slots_cap*train;why=[f'AUTO_SLOTS_CAP={slots_cap} x trained {train}']
+    if want and mode!='yarn' and train>0 and want*train<cap:
+        cap=want*train;why=[f'{want} slots x trained {train}, {mode} cannot extend']
     if cap>=budget: return budget,''
     return max(512,cap),f'auto capped {budget} -> {max(512,cap)} ({why[0]})'
 def model_file(d,mid): return os.path.join(d,''.join(c if c.isalnum() or c in '._-' else '_' for c in mid))
@@ -867,7 +909,7 @@ except OSError: pass
 n_ctx_train=scalar(P('context_length',0))
 ctx_train_known=n_ctx_train>0
 ctx_budget_raw=ctx_budget
-ctx_budget,cap_note=auto_budget_cap(ctx_budget,n_ctx_train,int(os.environ.get('CTX_SIZE','0') or 0)>0,want,AUTO_CTX_CAP,AUTO_SLOTS_CAP)
+ctx_budget,cap_note=auto_budget_cap(ctx_budget,n_ctx_train,int(os.environ.get('CTX_SIZE','0') or 0)>0,want,AUTO_CTX_CAP,AUTO_SLOTS_CAP,co)
 if cap_note: print(f'[serve] {cap_note}',flush=True)
 par,per,slots_min,slots_max,slots_auto=plan_slots(ctx_budget,n_ctx_train,co,want)
 if want and par!=want: print(f'[serve] warn: {slots_src} asked for {want} slots, allowed {slots_min}-{slots_max} — using {par}',flush=True)
@@ -893,7 +935,8 @@ print(f'[serve] slots: {par} ({slots_src}; auto={slots_auto}, range {slots_min}-
 if not ctx_train_known:
     n_ctx_train=ctx   # GGUF didn't say; keep reporting something sane
 batch=int(os.environ.get('BATCH_SIZE','0')) or batch_cap(ctx,ub)
-if kv_lay and kv_lay[2]>0 and not swa_full: kv_used=kv_lay[0]*eb*ctx+kv_lay[1]*eb*min(ctx,-(-(kv_lay[2]*par+ub)//256)*256)
+if kv_mib_1k: kv_used=kv_mib_1k*ctx/1024*1048576
+elif kv_lay and kv_lay[2]>0 and not swa_full: kv_used=kv_lay[0]*eb*ctx+kv_lay[1]*eb*min(ctx,-(-(kv_lay[2]*par+ub)//256)*256)
 elif kv_lay: kv_used=sum(kv_lay[:2])*eb*ctx
 else: kv_used=2*nkv*nk*hd*eb*ctx
 vram_used_mb=int(wm+pm2+kv_used/1048576+compute_total/1048576)

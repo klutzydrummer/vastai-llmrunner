@@ -8,7 +8,7 @@ SRC=open(os.path.join(ROOT,'serve.py')).read()
 NS={'math':math,'BATCH_CAP':4096}
 for n in ast.parse(SRC).body:
     if isinstance(n,ast.FunctionDef) and n.name in ('kv_layout','kv_ctx_budget','batch_cap','draft_compute_bytes','_co_reserve_mb','co_ctx_ok'): exec(compile(ast.Module([n],[]),'serve.py','exec'),NS)
-NS.update(os=os,CO_MIN_RP_CTX=16384)
+NS.update(os=os,CO_MIN_RP_CTX=16384,kv_mib_1k=0)
 a=SRC.index("ub=int(os.environ.get('UBATCH_SIZE'");b=SRC.index('\n',SRC.index('ctx_budget=int(os.environ.get'))
 BLOCK=SRC[a:b]
 GIB=1<<30
@@ -92,6 +92,11 @@ class T(unittest.TestCase):
         self.assertEqual(ns['ctx_budget'],12345)
         with mock.patch.dict(os.environ,{'CTX_SIZE':'0'}): exec(BLOCK,ns)
         self.assertEqual(ns['ctx_budget']%512,0); self.assertGreater(ns['ctx_budget'],12345)
+        ns['calib_ctx']=lambda kb,m:int(kb/1048576/m*1024); ns['kv_mib_1k']=20.0   # measured slope wins
+        with mock.patch.dict(os.environ,{'CTX_SIZE':'0'}): exec(BLOCK,ns)
+        self.assertEqual(ns['ctx_budget'],8*1024*1024//20//512*512)
+        with mock.patch.dict(os.environ,{'CTX_SIZE':'12345'}): exec(BLOCK,ns)
+        self.assertEqual(ns['ctx_budget'],12345)
 
 class CoReserve(unittest.TestCase):
     def test_env_parsing(self):

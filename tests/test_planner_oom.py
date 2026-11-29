@@ -22,8 +22,8 @@ def load(status):
 NS=load([])
 cap=NS['auto_budget_cap'];plan=NS['plan_slots']
 
-def auto_plan(budget,train,mode='clamp',want=0,explicit_ctx=False,ctx_cap=131072,slots_cap=2):
-    b,_note=cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap)
+def auto_plan(budget,train,mode='clamp',want=0,explicit_ctx=False,ctx_cap=4194304,slots_cap=2):
+    b,_note=cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap,mode)
     n,per,*_=plan(b,train,mode,want)
     return n,per,n*per
 
@@ -35,15 +35,19 @@ class DefaultCap(unittest.TestCase):
         self.assertEqual(auto_plan(*self.GEMMA,'yarn',ctx_cap=0,slots_cap=0),(8,419584,3356672))
         self.assertEqual(auto_plan(*self.PANTHEON,'yarn',ctx_cap=0,slots_cap=0),(4,291072,1164288))
     def test_gemma_capped(self):
+        # the flat 131,072 cap is gone (Run 3); PARALLEL=auto still stops at
+        # AUTO_SLOTS_CAP=2 trained-length slots
         for mode in ('yarn','clamp'):
             n,per,ctx=auto_plan(*self.GEMMA,mode)
-            self.assertEqual((n,per,ctx),(1,131072,131072),mode)
+            self.assertEqual((n,per,ctx),(2,131072,262144),mode)
             self.assertLess(ctx,3356672)
     def test_pantheon_mtp_capped(self):
         for mode in ('yarn','clamp'):
             n,per,ctx=auto_plan(*self.PANTHEON,mode)
-            self.assertEqual((n,ctx),(1,131072),mode); self.assertLessEqual(per,262144)
+            self.assertEqual((n,per,ctx),(2,262144,524288),mode)
             self.assertLess(ctx,1164288)
+    def test_old_flat_cap_still_settable(self):
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn',ctx_cap=131072),(1,131072,131072))
     def test_slots_cap_on_short_trained_models(self):
         # 32k-trained model with a big budget: auto would fill 8 slots; cap = 2
         self.assertEqual(auto_plan(1048576,32768,ctx_cap=0,slots_cap=0)[0],8)
@@ -57,15 +61,20 @@ class DefaultCap(unittest.TestCase):
         self.assertEqual(auto_plan(*self.GEMMA,'yarn',explicit_ctx=True),(8,419584,3356672))
     def test_explicit_parallel_wins_over_slot_cap(self):
         # PARALLEL=4 (or the slider): 4 slots honoured inside the ctx cap
+        # clamp: the count is honoured, bounded to 4 x trained (no forced 8 slots)
         self.assertEqual(auto_plan(1048576,32768,want=4),(4,32768,131072))
-        self.assertEqual(auto_plan(*self.GEMMA,'yarn',want=4),(4,32768,131072))
+        self.assertIn('4 slots x trained 32768',cap(1048576,32768,False,4,4194304,2,'clamp')[1])
+        # yarn: the whole budget split across the asked slots
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn',want=4),(4,839168,3356672))
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn',want=1),(1,3356672,3356672))
     def test_caps_off(self):
         self.assertEqual(cap(3356672,131072,False,0,0,0),(3356672,''))
     def test_note_names_the_cap(self):
         self.assertIn('AUTO_CTX_CAP=131072',cap(3356672,131072,False,0,131072,2)[1])
         self.assertIn('AUTO_SLOTS_CAP=2',cap(1048576,32768,False,0,0,2)[1])
     def test_wired_into_serve(self):
-        self.assertIn("AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',131072,0,1<<30)",SRC)
+        self.assertIn("AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',4194304,0,1<<30)",SRC)
+        self.assertIn('want,AUTO_CTX_CAP,AUTO_SLOTS_CAP,co)',SRC)
         self.assertIn("AUTO_SLOTS_CAP=_int_setting('AUTO_SLOTS_CAP',2,0,64)",SRC)
         a=SRC.index('ctx_budget,cap_note=auto_budget_cap(')
         self.assertLess(SRC.index('if not co_ctx_ok(ctx_budget,pco):'),a)   # @co check sees the raw budget
@@ -78,6 +87,8 @@ class Shrink(unittest.TestCase):
         self.assertEqual(s(12000,1),(8192,1)); self.assertIsNone(s(8192,1))
         self.assertEqual(s(4096,2),(4096,1)); self.assertIsNone(s(4096,1))   # below the floor: ctx kept
         self.assertEqual(s(3356672,8),(1678336,4))
+        # the VRAM-filling auto ctx (Gemma 12B on an A6000) still halves
+        self.assertEqual(s(1636864,1),(818432,1)); self.assertEqual(s(818432,1),(409088,1))
     def test_retune_args(self):
         r=NS['retune_args']
         a=['--model','m','--ctx-size','3356672','--batch-size','4096','--parallel','8',
@@ -146,6 +157,11 @@ class OomRetry(unittest.TestCase):
         last=status[-1]
         self.assertEqual((last['status'],last['oom_retries'],last['ctx'],last['par']),('error',2,32768,1))
         self.assertIn('after 3 attempt(s)',last['error'])
+    def test_filled_ctx_retried_at_half(self):
+        res,status,state,log=self.run_sup(oom_above=1000000,ctx=1636864,par=1)
+        self.assertEqual(res['health'],200)
+        self.assertEqual((state['attempt'],state['ctx'],state['par']),(2,818432,1))
+        self.assertIn('[serve] OOM at ctx=1636864 par=1; retry 2/3 at ctx=818432 par=1',log)
     def test_floor_stops_early(self):
         res,status,state,log=self.run_sup(oom_above=1000,ctx=8192,par=1)
         self.assertEqual((res['rc'],state['attempt']),(1,1)); self.assertEqual(status[-1]['status'],'error')

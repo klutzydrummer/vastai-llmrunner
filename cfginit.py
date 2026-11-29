@@ -41,7 +41,10 @@ CACHE_TYPES = {"f32","f16","bf16","q8_0","q4_0","q4_1","iq4_nl","q5_0","q5_1"}
 # registry knob -> env var serve.py reads
 KNOBS = {"cache_type_k":"CACHE_TYPE_K","cache_type_v":"CACHE_TYPE_V","ctx_size":"CTX_SIZE",
          "gpu_layers":"GPU_LAYERS","fit":"FIT","ctx_overflow":"CTX_OVERFLOW","no_mtp":"NO_MTP",
-         "parallel":"PARALLEL","auto_ctx_cap":"AUTO_CTX_CAP","auto_slots_cap":"AUTO_SLOTS_CAP"}
+         "parallel":"PARALLEL","auto_ctx_cap":"AUTO_CTX_CAP","auto_slots_cap":"AUTO_SLOTS_CAP",
+         "kv_mib_per_1k":"KV_MIB_PER_1K"}
+# measured per model (a ctx sweep on a real GPU), so not allowed in defaults
+MODEL_ONLY = {"kv_mib_per_1k"}
 DEFAULT_ONLY = {"image_min_tokens":"IMAGE_MIN_TOKENS","image_max_tokens":"IMAGE_MAX_TOKENS",
                 "mtmd_batch_max_tokens":"MTMD_BATCH_MAX_TOKENS","mlock":"MLOCK"}
 URLS = {"url":"model_url","mmproj":"mmproj_url","draft":"draft_model_url"}
@@ -71,6 +74,8 @@ def _check_knobs(where, d, allowed, errs):
         elif k in ("ctx_size", "gpu_layers", "image_min_tokens", "image_max_tokens", "mtmd_batch_max_tokens",
                    "parallel", "auto_ctx_cap", "auto_slots_cap"):
             if isinstance(v, bool) or not isinstance(v, int) or v < 0: errs.append(f"{where}.{k}: must be a non-negative integer")
+        elif k == "kv_mib_per_1k":
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0: errs.append(f"{where}.{k}: must be a positive number")
         elif k == "fit":
             if v not in ("auto", "on", "off"): errs.append(f"{where}.fit: must be auto|on|off")
         elif k == "ctx_overflow":
@@ -122,7 +127,7 @@ def validate_registry(reg, selected=None):
         _check_knobs(w, {k: v for k, v in m.items() if k not in ("note", "sha256", "media", *URLS)}, knobs, errs)
     d = reg.get("defaults", {})
     if not isinstance(d, dict): errs.append("defaults: must be an object")
-    else: _check_knobs("defaults", d, knobs | set(DEFAULT_ONLY), errs)
+    else: _check_knobs("defaults", d, (knobs - MODEL_ONLY) | set(DEFAULT_ONLY), errs)
     pr = reg.get("presets", {})
     if not isinstance(pr, dict): errs.append("presets: must be an object")
     else:

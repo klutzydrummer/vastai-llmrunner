@@ -208,30 +208,48 @@ detection, or `CTX_SIZE` to fix the total context outright.
 
 ## Slots
 
-`serve.py` sizes the total context from the VRAM left after the weights, then
-splits it into parallel slots. By default (`PARALLEL=auto`) it uses as many
-slots as can each hold the model's full trained context — e.g. ~600k tokens of
-budget on a 262k model gives 2 slots × 262,144 — and 1 slot when even one
-full-length slot doesn't fit. At most 8 slots (`MAX_SLOTS` env var), and never
-under 2048 tokens each.
+`serve.py` sizes the total context to fill the GPU: the KV cache gets what is
+left of 97% of VRAM (or VRAM minus 1 GiB, whichever is less) after the weights,
+mmproj, draft model, embeddings sidecar, the coexist reserve (`CO_RESERVE_MB`
+on `@co` variants) and the compute estimate, so at least 1 GiB stays free. The
+cost per token comes from `kv_mib_per_1k` in `models.json` when the model has a
+measured one (Gemma 4 12B heretic: 20.52 MiB per 1k tokens at a `q8_0` cache,
+Run 3), else from the GGUF's KV geometry. The GGUF maths undercounts Gemma 4 12B
+by about 2.4x, so an uncalibrated model may plan too much context and rely on
+the out-of-memory retry below. A measured value only applies at the cache type
+it was measured with (`q8_0`). On an A6000 (49,140 MiB) Gemma 12B fills to
+about 1,636,864 tokens at one slot; Run 3 loaded it up to 1,703,936.
 
-Auto is capped by default, because the compute buffers grow with the context
-and the planner's estimate does not (Run 2b: Gemma 12B auto-planned 3,356,672
-tokens over 8 slots and Pantheon with MTP 1,164,288 over 4, and both ran out of
-memory on an A6000):
+The context then splits into parallel slots. By default (`PARALLEL=auto`) it
+uses as many slots as can each hold the model's full trained context — e.g.
+~600k tokens of budget on a 262k model gives 2 slots × 262,144 — and 1 slot when
+even one full-length slot doesn't fit. At most 8 slots (`MAX_SLOTS` env var),
+and never under 2048 tokens each.
 
 | env var | default | effect |
 |---|---|---|
-| `AUTO_CTX_CAP` | `131072` | auto total context (all slots) at most this; `0` = no cap |
+| `AUTO_CTX_CAP` | `4194304` | ceiling on the auto total context (all slots); `0` = none. The old flat 131,072 cap is gone |
 | `AUTO_SLOTS_CAP` | `2` | auto slots at most this (as this many trained-length slots); `0` = no cap |
 | `PARALLEL` | `auto` | a number fixes the slot count; set in the container env it applies to every chat model that does not set its own |
 | `OOM_RETRY` | `1` | `0` turns the out-of-memory retry below off |
 
 An explicit `CTX_SIZE` lifts both caps. An explicit `PARALLEL` (container env or
-a model's own) or the slot slider lifts the slot cap but keeps the context cap,
-so `PARALLEL=4` on a 131k model gives 4 slots of 32,768. Media models keep their
-fixed context and one slot. In `models.json` the knobs are `parallel`,
-`auto_ctx_cap` and `auto_slots_cap` (per model or in `defaults`).
+a model's own) or the slot slider lifts the slot cap and splits the whole
+filled context across its slots: `PARALLEL=1` gives one slot of everything,
+`PARALLEL=2` two slots of half each. With `CTX_OVERFLOW=yarn` a slot may then
+run far past the trained length; with `clamp`, `linear` or `none` the total is
+bounded to slots × the trained context, so the slot count is kept. With
+`PARALLEL=auto`, `AUTO_SLOTS_CAP=2` still stops the plan at 2 trained-length
+slots (262,144 for Gemma 12B), so filling the GPU needs an explicit slot count
+or `AUTO_SLOTS_CAP=0`. Media models keep their fixed context and one slot. In
+`models.json` the knobs are `parallel`, `auto_ctx_cap`, `auto_slots_cap` (per
+model or in `defaults`) and `kv_mib_per_1k` (per model only).
+
+Context past the trained length uses YaRN RoPE scaling (Gemma 12B is trained to
+131,072, so one slot of 1.6M tokens is a YaRN factor of about 12.5). Run 3
+measured the speed there (91-108 tok/s up to 1.7M) but not the output quality,
+which may drop at large factors. Set `CTX_SIZE`, `AUTO_CTX_CAP` or
+`CTX_OVERFLOW=clamp` to stay closer to the trained length.
 
 If llama-server still dies at startup with a CUDA out-of-memory error
 (`cudaMalloc failed: out of memory`, `failed to allocate ... compute buffers`

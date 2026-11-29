@@ -25,7 +25,8 @@
       "url": "https://huggingface.co/igorls/gemma-4-12B-it-heretic-GGUF/resolve/main/gemma-4-12B-it-heretic-Q8_0.gguf",
       "mmproj": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/mmproj-BF16.gguf",
       "draft": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/MTP/mtp-gemma-4-12b-it-Q8_0.gguf",
-      "note": "2026-11-25. igorls heretic (abliterated) Q8_0, 12.7 GB; mmproj and MTP from unsloth's base 12b repo, as in the previous template."
+      "kv_mib_per_1k": 20.52,
+      "note": "2026-11-25. igorls heretic (abliterated) Q8_0, 12.7 GB; mmproj and MTP from unsloth's base 12b repo, as in the previous template. kv_mib_per_1k measured in Run 3 (2026-11-28, A6000, llama-server b12826, q8_0 cache, MTP draft, 1 slot): 2,626 MiB per 131,072 ctx, linear from 262,144 to 1,703,936."
     },
     "TheDrummer_Artemis-31B-v1.2-Q8_0": {
       "url": "https://huggingface.co/bartowski/TheDrummer_Artemis-31B-v1.2-GGUF/resolve/main/TheDrummer_Artemis-31B-v1.2-Q8_0.gguf",

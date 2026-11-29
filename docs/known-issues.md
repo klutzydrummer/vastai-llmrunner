@@ -127,6 +127,20 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   16.9 GB of 48, leaving about 30 GB idle, and Gemma loaded without OOM up to
   ctx 1,703,936 (see "Found in Run 3"). Pantheon with its MTP context was not
   measured, and the OOM retry was not forced [U].
+  Replaced after Run 3 (code only, not run on a GPU [U]): the flat 131,072 cap
+  is gone and auto now fills VRAM. The KV cache gets min(97% of VRAM, VRAM
+  minus 1 GiB) less the weights, mmproj, draft, embeddings, coexist reserve and
+  compute estimate. Gemma 12B uses its measured 20.52 MiB per 1k ctx
+  (`kv_mib_per_1k` in `models.json`), which plans 1,636,864 on an A6000.
+  Models without a measurement use the GGUF KV maths, which undercounts Gemma
+  12B by about 2.4x (8.5 vs 20.5 MiB per 1k), so Pantheon and Artemis may plan
+  too much and lean on the OOM retry. `AUTO_CTX_CAP` is now a 4,194,304
+  ceiling. With `PARALLEL=auto`, `AUTO_SLOTS_CAP=2` still limits the plan to 2
+  trained-length slots, so only an explicit slot count fills the GPU.
+- Context past the trained length. With a filled GPU and `CTX_OVERFLOW=yarn` a
+  slot can run far past `n_ctx_train` (Gemma 12B: 1.6M on a 131,072-trained
+  model, a YaRN factor of about 12.5). Run 3 measured the speed there (91-108
+  tok/s up to 1.7M) but not the output quality [U].
 - Coexist reserve omits the margin. The planner coexists only when free VRAM
   is at least the need plus 1,024 MiB, but `CO_RESERVE_MB` is 21,683 without
   that margin. Run 2b saw 22,105 MiB free against 22,707 needed and swapped,

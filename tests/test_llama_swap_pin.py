@@ -127,6 +127,14 @@ class ParallelPrecedence(unittest.TestCase):
         self.assertEqual((env['PARALLEL'],env['AUTO_CTX_CAP'],env['AUTO_SLOTS_CAP']),('2','65536','1'))
         bad={'models':{RP:dict(REPO['models'][RP],parallel=-1,auto_ctx_cap='big')}}
         self.assertEqual(len(cfginit.validate_registry(bad)),2)
+    def test_kv_calibration_knob(self):
+        reg={'models':{RP:dict(REPO['models'][RP],kv_mib_per_1k=20.52)}}
+        self.assertEqual(cfginit.validate_registry(reg),[])
+        self.assertEqual(cfginit._registry_rows(reg,[RP])[0]['env']['KV_MIB_PER_1K'],'20.52')
+        for v in (0,-1,'20',True):
+            self.assertEqual(len(cfginit.validate_registry({'models':{RP:dict(REPO['models'][RP],kv_mib_per_1k=v)}})),1,v)
+        # measured per model: not allowed in defaults
+        self.assertEqual(len(cfginit.validate_registry(dict(reg,defaults={'kv_mib_per_1k':20}))),1)
 
 class InitPin(unittest.TestCase):
     src=open(INIT).read()
