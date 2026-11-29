@@ -1,6 +1,7 @@
 # Vast rental runbook
 
-A short checklist of what Run 2 and Run 2b (2026-11-28) taught us. Each step
+A short checklist of what Run 2 and 2b (2026-11-28) and Run 3 (2026-11-29)
+taught us. Each step
 is here because skipping it cost money or a run. See [deadman.md](deadman.md)
 for the dead-man guard itself.
 
@@ -55,6 +56,12 @@ for the dead-man guard itself.
    block on a permission or approval prompt. Always pass `-y`: without it the
    CLI prompts and aborts when non-interactive. In Run 2b a teardown command
    sat 32 minutes waiting for approval before destroy ran.
+   Issue the destroy as a bare command on its own: `vastai destroy instance
+   <id> -y`. Never put it inside a wait loop, `until`/`sleep`, an `&&` chain or
+   any other compound command. If the destroy is due at a set time, wait for
+   that time in a separate command first. In Run 3 a destroy wrapped in a wait
+   loop was flagged by the permission prompt and never ran; the user destroyed
+   the instance about 7 minutes late.
 3. Confirm the id is gone from `vastai show instances --raw`.
 4. Only then disarm both dead-men (`disarm-deadman.sh <id>`, and with
    `UNIT_PREFIX=vast-deadman2` for the backup), delete the relay override, and

@@ -16,6 +16,8 @@
   were not varied one at a time, so their contribution is unknown.
 - Observed: the llama-swap `logFile` was never written, so there is no server log for this failure.
 - Deferred: reproduction waits for a future user-approved rental.
+- Run 3: still not reproduced. The Pantheon weights were downloaded, but the
+  sweep was not run because the GPU was reserved for the phone test [U].
 
 ## Media routing (RTR) limits
 - Every swap re-prefills the role-play model. The RP always loads with its
@@ -37,6 +39,8 @@
   Q8 measurement (34,054 MiB at ctx 8192 on an A6000), so the ~21 GiB figure
   and the Q4 coexist sets built from it are estimates. Q4 quality is also
   unchecked.
+  Run 3 measured it: Qwen Q4 at ctx 8192 adds about 20.5 GB beside Gemma `@co`
+  (see "Found in Run 3"). Q4 quality is still unchecked [U].
 - Transcript fallback: when the SillyTavern side cannot upload a transcript
   file, the dossier is kept without it ("transcript not kept"), and when a
   pointed-to file is missing or fails its check on this device the item shows
@@ -119,6 +123,10 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   container `PARALLEL` now beats the per-model auto. Whether 131,072 fits beside
   Gemma's and the MTP context's real compute buffers is untested; the retry is
   the backstop. See [Slots](../README.md#slots).
+  Run 3 measured the cap: Gemma 12B alone at one slot of 131,072 uses about
+  16.9 GB of 48, leaving about 30 GB idle, and Gemma loaded without OOM up to
+  ctx 1,703,936 (see "Found in Run 3"). Pantheon with its MTP context was not
+  measured, and the OOM retry was not forced [U].
 - Coexist reserve omits the margin. The planner coexists only when free VRAM
   is at least the need plus 1,024 MiB, but `CO_RESERVE_MB` is 21,683 without
   that margin. Run 2b saw 22,105 MiB free against 22,707 needed and swapped,
@@ -127,6 +135,9 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   `CO_RESERVE_MB` is now the need plus `CO_MARGIN_MB` (1,024; a test keeps it
   equal to the RTR's), 22,707 for Qwen Q4, so the `@co` RP leaves the room the
   RTR rule checks for. Not yet measured on a GPU [U].
+  Run 3 measured coexist at Gemma `@co` ctx 589,824 with Qwen Q4: 46,434 MiB
+  used, 2,117 MiB free. Whether the RTR coexist decision used the new reserve
+  was not checked [U].
 - Dead-man did not destroy. `deadman.sh` ran `vastai destroy instance` without
   `-y`; CLI 1.8.3 prompts and aborts, so all 10 attempts failed and the
   instance stayed up about 17 minutes past the manual stop. Fixed: it now
@@ -153,6 +164,9 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
 - The videotest relay does not pass on the box's CORS headers; its LAN reply
   had no `Access-Control-Allow-Origin`. The public Traefik `videotest-cors`
   middleware is expected to add one [U].
+  Run 3: Cloudflare Access answered the browser's cookieless CORS preflight with
+  403; fixed on the host by a videotest Access OPTIONS bypass (see "Found in
+  Run 3").
 - The RTR result's `build` field is null on the real box (the GPU name, total
   memory and `mmproj_sha256` were filled in).
 - An `HF_TOKEN` set as a Vast account environment variable ends up in the
@@ -163,6 +177,44 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   the phone test it was set in the belief that it sent media to the server, so
   no dossier ever ran. A dossier needs Media routing set to Dossier and an RTR
   URL. Not fixed here.
+
+## Found in Run 3
+Measured on Run 3 (2026-11-29, one RTX A6000 48 GB, 49,140 MiB, llama-server
+b12826, one slot). [M] is measured on the box; [U] is not established.
+- Gemma 12B (heretic Q8_0 with MTP draft) alone: KV grows linearly, about
+  20 MiB per 1k ctx (2,626 MiB per 131,072), on a fixed part of about 14.2 GB.
+  Ctx 1,703,936 fits at 48,295 MiB used (257 MiB free) with no OOM. Generation
+  ran at 95-108 tok/s across the sweep (91-97 at 1,572,864) [M].
+- Gemma `@co` at ctx 589,824 alone used 25,973 MiB (93.3 tok/s); with Qwen3-Omni
+  Q4_K_M (ctx 8192) beside it the total was 46,434 MiB, 2,117 MiB free (Qwen
+  168.6 tok/s). Qwen Q4 adds about 20.5 GB. At ctx 196,608 the pair used
+  38.5 GB [M]. With about 1 GiB free the limit beside Q4 extrapolates to about
+  640k ctx (not loaded).
+- Load order matters in llama-swap: loading Qwen Q4 first and then Gemma `@co`
+  gave HTTP 500 (the matrix started `@co` as if nothing ran). Gemma `@co` first,
+  then Qwen, works; that is the order RTR uses [M].
+- llama-server prints "terminate called without an active exception" at
+  shutdown (after a second interrupt). Cosmetic [M].
+- CORS: Cloudflare Access answered the extension's cookieless preflight with
+  403, which blocked its direct RTR call. Fixed by the videotest Access OPTIONS
+  bypass (applied about 01:18Z); after it, media-dossier requests reached RTR
+  through guard [M].
+- Swipes with `n=2` fail with 400 "Field 'n' ... between 1 and 1". Not fixed;
+  options are for guard to clamp `n` to 1 or for the extension to warn [M].
+- 502 / "proxy error: EOF" from Gemma `@co` requests during RTR model swaps,
+  although coexist was planned. The cause is not isolated [U]; the suspects are
+  the RTR coexist decision against 2.1 GB free and the llama-swap matrix.
+- TauriTavern crashes or freezes intermittently on attach, send or play with a
+  13 s, 1.3 MB clip, in both encodings, so it is not only size or ffmpeg.
+  Suspects: the extension's in-memory handling, its fetch patch, or webview
+  limits. Not diagnosed [U].
+- The first load of Qwen Q4 takes about 10 s when the file is cached.
+- Context above the trained 131,072 uses yarn rope extension. Speed is
+  measured; quality is not [U].
+- Not run in Run 3 [U]: the Pantheon + MTP sweep, supervisor stop semantics, a
+  forced OOM retry, slot save (501), and the 503 after `SWAP_HOLD_S`. Real
+  compute-buffer log lines were not captured (compute is inferred from VRAM
+  deltas), and 2-slot points were not taken.
 
 ## Download verification
 - Every downloaded model file is hashed once after its download (see
