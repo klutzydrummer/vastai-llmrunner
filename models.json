@@ -37,20 +37,20 @@
     "Qwen3-Omni-30B-A3B-Instruct-Q8_0": {
       "url": "https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf",
       "mmproj": "https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/main/mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf",
-      "media": {"kind": "omni-media", "coexist": false, "ctx": 8192, "weights_bytes": 32484494336, "mmproj_bytes": 1325020128, "overhead_mb": 1811},
-      "note": "2026-11-27. Omni media model, swap only ('Qwen (auto)' = Q8, F3=a). File sizes from the HF tree; 34,054 MiB measured at ctx 8192 on an A6000, so overhead_mb 1811 is measured."
+      "media": {"kind": "omni-media", "coexist": false, "kv_elems_per_token": 49152, "weights_bytes": 32484494336, "mmproj_bytes": 1325020128, "overhead_mb": 1811},
+      "note": "2026-11-27. Omni media model, swap only ('Qwen (auto)' = Q8, F3=a). File sizes from the HF tree; 34,054 MiB measured at ctx 8192 on an A6000, so overhead_mb 1811 is measured. ctx is the media default (32768); kv_elems_per_token = 2 x 48 layers x 4 KV heads x 128 head_dim (thinker text_config in Qwen/Qwen3-Omni-30B-A3B-Instruct config.json, checked 2026-11-28)."
     },
     "Qwen3-Omni-30B-A3B-Instruct-Q4_K_M": {
       "url": "https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Omni-30B-A3B-Instruct-Q4_K_M.gguf",
       "mmproj": "https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/main/mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf",
-      "media": {"kind": "omni-media", "coexist": true, "ctx": 8192, "weights_bytes": 18557053952, "mmproj_bytes": 1325020128, "overhead_mb": 1811},
-      "note": "2026-11-27. Omni media model, coexist sets generated (Q20a) but only used when forced (quality check V7 on hold). File sizes from the HF tree; overhead_mb copied from the Q8 measurement, so its VRAM (~21 GiB at ctx 8192) is an unmeasured estimate."
+      "media": {"kind": "omni-media", "coexist": true, "kv_elems_per_token": 49152, "weights_bytes": 18557053952, "mmproj_bytes": 1325020128, "overhead_mb": 1811},
+      "note": "2026-11-27. Omni media model, coexist sets generated (Q20a) but only used when forced (quality check V7 on hold). File sizes from the HF tree; overhead_mb copied from the Q8 measurement, so its VRAM (~21 GiB at ctx 8192) is an unmeasured estimate; Run 3 measured it adding ~20.5 GB beside Gemma@co. ctx is the media default (32768); kv_elems_per_token as for Q8."
     },
     "LFM3-Omni-2B-Q8_0": {
       "url": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/LFM3-Omni-2B-Q8_0.gguf",
       "mmproj": "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/main/mmproj-LFM3-Omni-2B-Q8_0.gguf",
       "media": {"kind": "omni-media", "coexist": true, "ctx": 8192, "weights_bytes": 1846240768, "mmproj_bytes": 506842528, "overhead_mb": 1024},
-      "note": "2026-11-27. LFM3-Omni base (LFM Open License v1.0), needs llama.cpp b11960+. File sizes from the HF paths-info API (checked 2026-11-27); about 2.6 GB used on an RX 480 at ctx 4096, so overhead_mb 1024 at ctx 8192 is an estimate."
+      "note": "2026-11-27. LFM3-Omni base (LFM Open License v1.0), needs llama.cpp b11960+. File sizes from the HF paths-info API (checked 2026-11-27); about 2.6 GB used on an RX 480 at ctx 4096, so overhead_mb 1024 at ctx 8192 is an estimate. ctx stays 8192: its KV size is unchecked, so it has no kv_elems_per_token for a larger reserve."
     },
     "LFM3-Omni-2B-RP-Q8_0": {
       "url": "https://huggingface.co/ragraph-ai/LFM3-Omni-2B-RP/resolve/main/LFM3-Omni-2B-RP-Q8_0.gguf",

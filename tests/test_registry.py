@@ -44,17 +44,56 @@ class Media(Base):
     def mreg(self,**kw): return self.mut(lambda r:r['models'][B].update(media=dict(MD,**kw)))
     def test_valid(self): self.assertEqual(self.errs(self.mreg()),[])
     def test_bad_values(self):
-        for kw in ({'kind':'audio'},{'coexist':'yes'},{'ctx':0},{'weights_bytes':True},{'overhead_mb':-1},{'bogus':1}):
+        for kw in ({'kind':'audio'},{'coexist':'yes'},{'ctx':0},{'ctx':1024},{'weights_bytes':True},{'overhead_mb':-1},
+                   {'kv_elems_per_token':0},{'bogus':1}):
             self.assertTrue(any('.media' in e for e in self.errs(self.mreg(**kw))),kw)
     def test_missing(self):
-        for k in ('kind','coexist','ctx','weights_bytes'):
+        for k in ('kind','coexist','weights_bytes'):
             r=self.mreg(); del r['models'][B]['media'][k]
             self.assertTrue(any(f'missing {k}' in e for e in self.errs(r)),k)
         self.assertTrue(self.errs(self.mut(lambda r:r['models'][B].update(media=[1]))))
     def test_row_carries_media(self):
         self.write(self.mreg())
         with mock.patch.dict(os.environ,{'MODELS':'both'}): rows=cfginit.load_registry()
-        self.assertNotIn('media',rows[0]); self.assertEqual(rows[1]['media'],MD)
+        self.assertNotIn('media',rows[0]); self.assertEqual(rows[1]['media'],dict(MD,cache_type_k='f16',cache_type_v='q8_0'))
+    def test_ctx_optional_defaults_media_ctx(self):
+        r=self.mreg(); del r['models'][B]['media']['ctx']
+        self.assertEqual(self.errs(r),[])
+        self.assertEqual(self.errs(self.mut(lambda r:r['defaults'].update(media_ctx=16384))),[])
+        for v in (0,1024,'16384',True): self.assertTrue(self.errs(self.mut(lambda r:r['defaults'].update(media_ctx=v))),v)
+        r['defaults']['media_ctx']=16384; self.write(r)
+        with mock.patch.dict(os.environ,{'MODELS':'both'}): rows=cfginit.load_registry()
+        self.assertEqual(rows[1]['media']['ctx'],16384)                 # defaults.media_ctx fills a missing media.ctx
+        self.assertNotIn('MEDIA_CTX',rows[0]['env']); self.assertNotIn('MEDIA_CTX',rows[1]['env'])
+
+QM={'kind':'omni-media','coexist':True,'kv_elems_per_token':49152,'weights_bytes':18557053952,'mmproj_bytes':1325020128,'overhead_mb':1811}
+class MediaCtx(unittest.TestCase):
+    """Run 3 fix: media ctx 32768 by default (a 12,315-token dossier hit 8192); need_mm holds its KV."""
+    def setUp(self):
+        p=mock.patch.dict(os.environ,{}); p.start(); self.addCleanup(p.stop)
+        for k in ('MEDIA_CTX','CACHE_TYPE_K','CACHE_TYPE_V'): os.environ.pop(k,None)
+    def test_default_and_overrides(self):
+        self.assertEqual(cfginit.MEDIA_CTX_DEFAULT,32768); self.assertEqual(cfginit.media_ctx(QM),32768)
+        self.assertEqual(cfginit.media_ctx(dict(QM,ctx=16384)),16384)
+        with mock.patch.dict(os.environ,{'MEDIA_CTX':'24576'}):
+            self.assertEqual(cfginit.media_ctx(QM),24576)
+            self.assertEqual(cfginit.media_ctx(dict(QM,ctx=16384)),16384)    # per-model wins over the env
+        for bad in ('junk','1024','-1'):
+            with mock.patch.dict(os.environ,{'MEDIA_CTX':bad}),mock.patch('sys.stdout'):
+                self.assertEqual(cfginit.media_ctx(QM),32768,bad)
+    def test_kv_gguf_maths(self):
+        # 2 x 48 layers x 4 KV heads x 128 head_dim, q8_0 (34 bytes per 32): 51 MiB per 1k ctx
+        self.assertEqual(cfginit.media_kv_mb(QM),1632.0)
+        self.assertEqual(cfginit.media_kv_mb(dict(QM,ctx=8192)),408.0)
+        self.assertEqual(cfginit.media_kv_mb(dict(QM,cache_type_k='f16',cache_type_v='f16')),3072.0)
+        with mock.patch.dict(os.environ,{'CACHE_TYPE_K':'f16','CACHE_TYPE_V':'f16'}): self.assertEqual(cfginit.media_kv_mb(QM),3072.0)
+        self.assertEqual(cfginit.media_kv_mb(dict(QM,cache_type_k='bf16')),(2.0+1.0625)/2*49152*32768/1048576)  # unknown: f16 size
+        self.assertEqual(cfginit.media_kv_mb({k:v for k,v in QM.items() if k!='kv_elems_per_token'}),0.0)
+    def test_reserve_grows_by_kv(self):
+        old=cfginit.need_mm_mb({k:v for k,v in QM.items() if k!='kv_elems_per_token'})
+        self.assertEqual(old,21683)                                        # the Run 2b/3 need at ctx 8192
+        self.assertEqual(cfginit.need_mm_mb(QM),21683+1632)                # 23,315; reserve 24,339
+        self.assertEqual(cfginit.need_mm_mb(dict(QM,ctx=16384)),21683+816)
 
 class Load(Base):
     def test_valid_load_and_good_copy(self):
@@ -116,7 +155,10 @@ class Repo(unittest.TestCase):
         co={k:v['media']['coexist'] for k,v in M.items() if 'media' in v}
         self.assertEqual(co,{'Qwen3-Omni-30B-A3B-Instruct-Q8_0':False,'Qwen3-Omni-30B-A3B-Instruct-Q4_K_M':True,
                              'LFM3-Omni-2B-Q8_0':True,'LFM3-Omni-2B-RP-Q8_0':True})   # F3=a: Q8 swaps; Q20a: Q4 sets
-        self.assertAlmostEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q4_K_M']['media']),21683,delta=1)
+        with mock.patch.dict(os.environ,{}):
+            for k in ('MEDIA_CTX','CACHE_TYPE_K','CACHE_TYPE_V'): os.environ.pop(k,None)
+            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q4_K_M']['media']),23315)   # 21,683 + 1,632 KV at 32k
+            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q8_0']['media']),37261)
         self.assertAlmostEqual(cfginit.need_mm_mb(M['LFM3-Omni-2B-Q8_0']['media']),3366,delta=1)
     def test_init_sh_fetches_models_json(self):
         src=open(os.path.join(ROOT,'init.sh')).read()

@@ -46,7 +46,7 @@ KNOBS = {"cache_type_k":"CACHE_TYPE_K","cache_type_v":"CACHE_TYPE_V","ctx_size":
 # measured per model (a ctx sweep on a real GPU), so not allowed in defaults
 MODEL_ONLY = {"kv_mib_per_1k"}
 DEFAULT_ONLY = {"image_min_tokens":"IMAGE_MIN_TOKENS","image_max_tokens":"IMAGE_MAX_TOKENS",
-                "mtmd_batch_max_tokens":"MTMD_BATCH_MAX_TOKENS","mlock":"MLOCK"}
+                "mtmd_batch_max_tokens":"MTMD_BATCH_MAX_TOKENS","mlock":"MLOCK","media_ctx":"MEDIA_CTX"}
 URLS = {"url":"model_url","mmproj":"mmproj_url","draft":"draft_model_url"}
 SECRET_WORDS = {"token","secret","password","passwd","credential","credentials","apikey","auth","bearer"}
 
@@ -74,6 +74,8 @@ def _check_knobs(where, d, allowed, errs):
         elif k in ("ctx_size", "gpu_layers", "image_min_tokens", "image_max_tokens", "mtmd_batch_max_tokens",
                    "parallel", "auto_ctx_cap", "auto_slots_cap"):
             if isinstance(v, bool) or not isinstance(v, int) or v < 0: errs.append(f"{where}.{k}: must be a non-negative integer")
+        elif k == "media_ctx":
+            if isinstance(v, bool) or not isinstance(v, int) or v < MEDIA_CTX_MIN: errs.append(f"{where}.{k}: must be an integer >= {MEDIA_CTX_MIN}")
         elif k == "kv_mib_per_1k":
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0: errs.append(f"{where}.{k}: must be a positive number")
         elif k == "fit":
@@ -85,8 +87,16 @@ def _check_knobs(where, d, allowed, errs):
 
 # Omni media models (spec-v2 2.3, 3.3): sizes for the static need_mm, which
 # sizes the <rp>@co reserve and decides which (RP, media) pairs get a set.
+# Media context (3.3, raised after Run 3: a 12,315-token phone dossier hit the
+# old fixed 8192): one slot at a fixed ctx, never the VRAM fill the RP gets (a
+# media pass never needs more, and in coexist the RP owns the rest).
+# Precedence: media.ctx (per model) > defaults.media_ctx (models.json) >
+# MEDIA_CTX (container env) > MEDIA_CTX_DEFAULT.
+MEDIA_CTX_DEFAULT = 32768
+MEDIA_CTX_MIN = 2048
 MEDIA_KINDS = ("omni-media",)
-MEDIA_INTS = {"ctx": 1, "weights_bytes": 1, "mmproj_bytes": 0, "overhead_mb": 0}  # key -> minimum
+MEDIA_INTS = {"ctx": MEDIA_CTX_MIN, "weights_bytes": 1, "mmproj_bytes": 0, "overhead_mb": 0,
+              "kv_elems_per_token": 1}  # key -> minimum
 
 def _check_media(where, md, errs):
     if not isinstance(md, dict): errs.append(f"{where}: must be an object"); return
@@ -99,7 +109,7 @@ def _check_media(where, md, errs):
             if isinstance(v, bool) or not isinstance(v, int) or v < MEDIA_INTS[k]:
                 errs.append(f"{where}.{k}: must be an integer >= {MEDIA_INTS[k]}")
         else: errs.append(f"{where}: unknown key {k!r}")
-    for k in ("kind", "coexist", "ctx", "weights_bytes"):
+    for k in ("kind", "coexist", "weights_bytes"):
         if k not in md: errs.append(f"{where}: missing {k}")
 
 def validate_registry(reg, selected=None):
@@ -171,7 +181,15 @@ def _registry_rows(reg, selected):
         if m.get("sha256"): env["MODEL_SHA256"] = m["sha256"].lower()
         row = {"model_url": m["url"], "mmproj_url": m.get("mmproj", ""),
                "draft_model_url": m.get("draft", ""), "env": env, "note": m.get("note", "")}
-        if m.get("media"): row["media"] = m["media"]
+        mctx = env.pop("MEDIA_CTX", None)   # defaults.media_ctx: read here, not a serve.py var
+        if m.get("media"):
+            # resolved copy for need_mm_mb (cfginit and RTR): the ctx the model
+            # will run at and the KV cache types it will use
+            md = dict(m["media"])
+            if "ctx" not in md and mctx: md["ctx"] = int(mctx)
+            for k in ("CACHE_TYPE_K", "CACHE_TYPE_V"):
+                if env.get(k): md[k.lower()] = env[k]
+            row["media"] = md
         rows.append(row)
     return rows
 
@@ -467,10 +485,36 @@ def gpu_total_mb():
     except Exception:
         return None
 
+# KV bytes per element by cache type; same table and f16-size fallback as serve.py
+KV_EB = {"f16": 2.0, "q8_0": 1.0625, "q4_0": 0.5, "q4_1": 0.5625, "f32": 4.0, "q5_0": 0.625, "q5_1": 0.6875}
+
+def media_ctx(md):
+    """The fixed ctx a media model runs at (see MEDIA_CTX_DEFAULT for the order)."""
+    if md.get("ctx"): return int(md["ctx"])
+    raw = os.environ.get("MEDIA_CTX", "").strip()
+    if raw:
+        if raw.isdigit() and int(raw) >= MEDIA_CTX_MIN: return int(raw)
+        print(f"[init] warn: bad MEDIA_CTX={raw!r} (integer >= {MEDIA_CTX_MIN}), using {MEDIA_CTX_DEFAULT}", flush=True)
+    return MEDIA_CTX_DEFAULT
+
+def media_kv_mb(md):
+    """KV MiB at media_ctx with the GGUF maths serve.py uses: K+V elements per
+    token (2 * layers * kv_heads * head_dim, media.kv_elems_per_token) times
+    bytes per element of the cache types (row, else container env, else
+    serve.py's q8_0 default). 0 when kv_elems_per_token is not given."""
+    n = md.get("kv_elems_per_token", 0)
+    if not n: return 0.0
+    ek, ev = (KV_EB.get(md.get(k) or os.environ.get(k.upper()) or "q8_0", 2.0) for k in ("cache_type_k", "cache_type_v"))
+    return n / 2 * (ek + ev) * media_ctx(md) / 1048576
+
 def need_mm_mb(md):
-    """2.3: mm_weights*1.05 + mm_mmproj*1.02 + kv/compute at its fixed ctx."""
+    """2.3: mm_weights*1.05 + mm_mmproj*1.02 + overhead + KV at its fixed ctx.
+    overhead_mb is measured at ctx 8192 and so already holds the 8192 KV; the
+    full KV at media_ctx is added on top anyway (conservative: the double count,
+    408 MiB for Qwen3-Omni at q8_0, covers compute-buffer growth with ctx)."""
     mib = 1048576
-    return int(md["weights_bytes"] / mib * 1.05 + md.get("mmproj_bytes", 0) / mib * 1.02 + md.get("overhead_mb", 0) + 0.999)
+    return int(md["weights_bytes"] / mib * 1.05 + md.get("mmproj_bytes", 0) / mib * 1.02 + md.get("overhead_mb", 0)
+               + media_kv_mb(md) + 0.999)
 
 def co_media_fits(md, total_mb):
     """Static media-side check of 2.3 on this GPU. The RP side (rp_ctx >= 16384
@@ -546,7 +590,8 @@ def build_config(params, total_mb=None):
                 lines.append(f'      - "NO_MTP=1"')
             own = dict(m.get("env") or {})
             own_par = explicit_parallel(own.pop("PARALLEL", ""))
-            if md: own["CTX_SIZE"] = str(md["ctx"])   # 3.3: media gets a fixed ctx, one slot
+            own.pop("MEDIA_CTX", None)
+            if md: own["CTX_SIZE"] = str(media_ctx(md))   # 3.3: media gets a fixed ctx, one slot
             for k, v in own.items():
                 if k != "NO_MTP" or not no_mtp:
                     lines.append(f'      - "{k}={v}"')

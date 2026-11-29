@@ -83,7 +83,9 @@ class CfginitMatrix(unittest.TestCase):
             self.assertNotIn('routing:',text); self.assertNotIn('@co',text); self.assertNotIn('CO_RESERVE_MB',text)
     def test_media_entries_fixed_ctx_one_slot(self):
         text=cfg(49140);blk=text[text.index("  '%s':"%Q4):text.index("  '%s':"%LB)]
-        self.assertIn('"CTX_SIZE=8192"',blk); self.assertIn('"PARALLEL=1"',blk)
+        self.assertIn('"CTX_SIZE=32768"',blk); self.assertIn('"PARALLEL=1"',blk)       # media default ctx (after Run 3)
+        self.assertIn('"CTX_SIZE=8192"',block(text,LB))                              # LFM3 keeps its own media.ctx
+        self.assertNotIn('MEDIA_CTX',text)
         self.assertNotIn("%s-text'"%Q4,text); self.assertNotIn("%s@co'"%Q4,text)
 
 def block(text,mid):
@@ -97,8 +99,17 @@ class CoReserveMargin(unittest.TestCase):
         self.assertEqual(cfginit.CO_MARGIN_MB,rtr.CO_MARGIN_MB); self.assertEqual(cfginit.CO_MARGIN_MB,1024)
     def test_reserve_is_need_plus_margin(self):
         need=cfginit.need_mm_mb(REPO['models'][Q4]['media'])
-        self.assertEqual(need,21683)   # Run 2b's CO_RESERVE_MB, which omitted the margin
-        self.assertIn('"CO_RESERVE_MB=22707"',block(cfg(49140),RP+'@co'))
+        self.assertEqual(need,21683+1632)   # Run 2b's 21,683 (no margin) + Qwen KV at ctx 32768, q8_0
+        self.assertIn('"CO_RESERVE_MB=24339"',block(cfg(49140),RP+'@co'))
+    def test_media_ctx_env_and_defaults(self):
+        with mock.patch.dict(os.environ,{'MEDIA_CTX':'16384'}):
+            t=cfg(49140); self.assertIn('"CTX_SIZE=16384"',block(t,Q4)); self.assertIn('"CO_RESERVE_MB=23523"',block(t,RP+'@co'))
+        reg=json.loads(json.dumps(REPO)); reg['defaults']['media_ctx']=24576
+        rows=cfginit._registry_rows(reg,[RP,Q4])
+        with mock.patch.dict(os.environ,{'VRAM_MB':''}):
+            t=cfginit.build_config({'models':rows,'settings':{}},49140)[0]
+        self.assertIn('"CTX_SIZE=24576"',block(t,Q4)); self.assertIn('"CO_RESERVE_MB=%d"'%(21683+1224+1024),block(t,RP+'@co'))
+        self.assertNotIn('MEDIA_CTX',t)
 
 class ParallelPrecedence(unittest.TestCase):
     """Run 2b fix: an explicit container PARALLEL wins over per-model auto."""

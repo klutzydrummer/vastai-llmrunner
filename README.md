@@ -243,7 +243,11 @@ filled context across its slots: `PARALLEL=1` gives one slot of everything,
 run far past the trained length; with `clamp`, `linear` or `none` the total is
 bounded to slots × the trained context, so the slot count is kept. The VRAM
 cost of more than one slot at a filled context has not been measured (Run 3
-swept one slot only). Media models keep their fixed context and one slot. In
+swept one slot only). Media models do not fill VRAM: they run one slot at a
+fixed context, `MEDIA_CTX` (default 32768; Run 3's 8192 was too small for a
+12,315-token phone dossier). Set it per model with `media.ctx`, for every media
+model with `media_ctx` in `defaults`, or with the `MEDIA_CTX` container env, in
+that order of precedence. In
 `models.json` the knobs are `parallel`, `auto_ctx_cap`, `auto_slots_cap` (per
 model or in `defaults`) and `kv_mib_per_1k` (per model only).
 
@@ -394,7 +398,10 @@ already running beside nothing else, the pass runs without a swap.
 
 RTR keeps the role-play model loaded and runs the media model beside it only
 when llama-swap's config has a coexist set for the pair and `nvidia-smi`
-shows enough free VRAM (the media model's need plus 1 GiB). The `<rp>@co`
+shows enough free VRAM (the media model's need plus 1 GiB). The need is the
+weights, mmproj and measured overhead plus the KV cache at the media context
+(`media.kv_elems_per_token` × the cache type's bytes): 23,315 MiB for Qwen3-Omni
+Q4 at 32768 with a `q8_0` cache. The `<rp>@co`
 variant leaves that much free: its `CO_RESERVE_MB` is the largest need of the
 media allowed beside it plus the same 1,024 MiB (`CO_MARGIN_MB`). Otherwise it
 **swaps**: it unloads the role-play model, loads the media model, runs the
