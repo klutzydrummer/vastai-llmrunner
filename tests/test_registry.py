@@ -157,8 +157,8 @@ class Repo(unittest.TestCase):
                              'LFM3-Omni-2B-Q8_0':True,'LFM3-Omni-2B-RP-Q8_0':True})   # F3=a: Q8 swaps; Q20a: Q4 sets
         with mock.patch.dict(os.environ,{}):
             for k in ('MEDIA_CTX','CACHE_TYPE_K','CACHE_TYPE_V'): os.environ.pop(k,None)
-            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q4_K_M']['media']),23315)   # 21,683 + 1,632 KV at 32k
-            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q8_0']['media']),37261)
+            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q4_K_M']['media']),24131)   # 21,683 + 2,448 KV at 48k
+            self.assertEqual(cfginit.need_mm_mb(M['Qwen3-Omni-30B-A3B-Instruct-Q8_0']['media']),38077)   # 37,261 at 32k + 816
         self.assertAlmostEqual(cfginit.need_mm_mb(M['LFM3-Omni-2B-Q8_0']['media']),3366,delta=1)
     def test_init_sh_fetches_models_json(self):
         src=open(os.path.join(ROOT,'init.sh')).read()

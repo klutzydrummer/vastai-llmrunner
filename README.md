@@ -244,7 +244,7 @@ run far past the trained length; with `clamp`, `linear` or `none` the total is
 bounded to slots × the trained context, so the slot count is kept. The VRAM
 cost of more than one slot at a filled context has not been measured (Run 3
 swept one slot only). Media models do not fill VRAM: they run one slot at a
-fixed context, `MEDIA_CTX` (default 32768; Run 3's 8192 was too small for a
+fixed context, `MEDIA_CTX` (default 32768; Qwen3-Omni sets `media.ctx` 49152 so 60 s of 576-token frames fits; Run 3's 8192 was too small for a
 12,315-token phone dossier). Set it per model with `media.ctx`, for every media
 model with `media_ctx` in `defaults`, or with the `MEDIA_CTX` container env, in
 that order of precedence. In
@@ -401,7 +401,7 @@ when llama-swap's config has a coexist set for the pair and `nvidia-smi`
 shows enough free VRAM (the media model's need plus 1 GiB). The need is the
 weights, mmproj and measured overhead plus the KV cache at the media context
 (`media.kv_elems_per_token` × the cache type's bytes): 23,315 MiB for Qwen3-Omni
-Q4 at 32768 with a `q8_0` cache. The `<rp>@co`
+Q4 at 49152 with a `q8_0` cache (24,131 MiB; Q8_0 38,077; reserve 25,155 for Q4). The `<rp>@co`
 variant leaves that much free: its `CO_RESERVE_MB` is the largest need of the
 media allowed beside it plus the same 1,024 MiB (`CO_MARGIN_MB`). Otherwise it
 **swaps**: it unloads the role-play model, loads the media model, runs the
@@ -501,7 +501,15 @@ Entry fields: `url` (required), `mmproj`, `draft`, the knobs above, `note`,
 `sha256` (expected hash of a non-HuggingFace `url`; see
 [sha256 verification](#sha256-verification)).
 `defaults` also accepts `image_min_tokens`, `image_max_tokens`,
-`mtmd_batch_max_tokens`, `mlock`. Only https URLs; unknown keys and any
+`mtmd_batch_max_tokens`, `mlock`. `image_min_tokens` and `image_max_tokens` may
+also be set on a model entry, which overrides `defaults` for that model only and
+is emitted as that model's `IMAGE_MIN_TOKENS`/`IMAGE_MAX_TOKENS`. The Qwen3-Omni
+entries set 576/576 (about 576 vision tokens per second of frontend frames at
+1 fps, Qwen's reference); every other model keeps the `defaults` 1024. These
+tokens apply only to `image_url` parts (frames mode). `--video-fps` and the
+image-token flags do not affect native video on b12826: the Qwen3-VL processor
+fixes 2 fps and caps a clip at about 12.3k vision tokens whatever its length
+(see the RS1 primer, qwen3-omni-video-tokens). Only https URLs; unknown keys and any
 token/secret-like field (the container env keeps `HF_TOKEN`) are rejected.
 
 **Failure behaviour.** The registry is validated at boot. If it is missing or

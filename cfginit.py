@@ -122,6 +122,7 @@ def validate_registry(reg, selected=None):
     models = reg.get("models")
     if not isinstance(models, dict) or not models: return errs + ["'models' must be a non-empty object"]
     knobs = set(KNOBS) | {"cache_type"}
+    model_knobs = knobs | {"image_min_tokens", "image_max_tokens"}   # per-model image-token override
     for mid, m in models.items():
         w = f"models.{mid}"
         if not isinstance(m, dict): errs.append(f"{w}: must be an object"); continue
@@ -134,7 +135,7 @@ def validate_registry(reg, selected=None):
         if "sha256" in m and not (isinstance(m["sha256"], str) and re.fullmatch(r"[0-9a-fA-F]{64}", m["sha256"])):
             errs.append(f"{w}.sha256: must be 64 hex characters")
         if "media" in m: _check_media(f"{w}.media", m["media"], errs)
-        _check_knobs(w, {k: v for k, v in m.items() if k not in ("note", "sha256", "media", *URLS)}, knobs, errs)
+        _check_knobs(w, {k: v for k, v in m.items() if k not in ("note", "sha256", "media", *URLS)}, model_knobs, errs)
     d = reg.get("defaults", {})
     if not isinstance(d, dict): errs.append("defaults: must be an object")
     else: _check_knobs("defaults", d, (knobs - MODEL_ONLY) | set(DEFAULT_ONLY), errs)

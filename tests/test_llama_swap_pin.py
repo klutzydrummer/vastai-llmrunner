@@ -83,7 +83,7 @@ class CfginitMatrix(unittest.TestCase):
             self.assertNotIn('routing:',text); self.assertNotIn('@co',text); self.assertNotIn('CO_RESERVE_MB',text)
     def test_media_entries_fixed_ctx_one_slot(self):
         text=cfg(49140);blk=text[text.index("  '%s':"%Q4):text.index("  '%s':"%LB)]
-        self.assertIn('"CTX_SIZE=32768"',blk); self.assertIn('"PARALLEL=1"',blk)       # media default ctx (after Run 3)
+        self.assertIn('"CTX_SIZE=49152"',blk); self.assertIn('"PARALLEL=1"',blk)       # Qwen media.ctx 49152 (B1)
         self.assertIn('"CTX_SIZE=8192"',block(text,LB))                              # LFM3 keeps its own media.ctx
         self.assertNotIn('MEDIA_CTX',text)
         self.assertNotIn("%s-text'"%Q4,text); self.assertNotIn("%s@co'"%Q4,text)
@@ -99,12 +99,14 @@ class CoReserveMargin(unittest.TestCase):
         self.assertEqual(cfginit.CO_MARGIN_MB,rtr.CO_MARGIN_MB); self.assertEqual(cfginit.CO_MARGIN_MB,1024)
     def test_reserve_is_need_plus_margin(self):
         need=cfginit.need_mm_mb(REPO['models'][Q4]['media'])
-        self.assertEqual(need,21683+1632)   # Run 2b's 21,683 (no margin) + Qwen KV at ctx 32768, q8_0
-        self.assertIn('"CO_RESERVE_MB=24339"',block(cfg(49140),RP+'@co'))
+        self.assertEqual(need,21683+2448)   # Run 2b's 21,683 (no margin) + Qwen KV at ctx 49152, q8_0
+        self.assertIn('"CO_RESERVE_MB=25155"',block(cfg(49140),RP+'@co'))
     def test_media_ctx_env_and_defaults(self):
+        reg0=json.loads(json.dumps(REPO))
+        for q in (Q4,Q8): del reg0['models'][q]['media']['ctx']      # Qwen's own media.ctx would win over the env
         with mock.patch.dict(os.environ,{'MEDIA_CTX':'16384'}):
-            t=cfg(49140); self.assertIn('"CTX_SIZE=16384"',block(t,Q4)); self.assertIn('"CO_RESERVE_MB=23523"',block(t,RP+'@co'))
-        reg=json.loads(json.dumps(REPO)); reg['defaults']['media_ctx']=24576
+            t=cfginit.build_config({'models':cfginit._registry_rows(reg0,[RP,Q8,Q4,LB,LR]),'settings':{}},49140)[0]; self.assertIn('"CTX_SIZE=16384"',block(t,Q4)); self.assertIn('"CO_RESERVE_MB=23523"',block(t,RP+'@co'))
+        reg=json.loads(json.dumps(REPO)); reg['defaults']['media_ctx']=24576; del reg['models'][Q4]['media']['ctx']
         rows=cfginit._registry_rows(reg,[RP,Q4])
         with mock.patch.dict(os.environ,{'VRAM_MB':''}):
             t=cfginit.build_config({'models':rows,'settings':{}},49140)[0]
@@ -162,3 +164,29 @@ class InitPin(unittest.TestCase):
         self.assertRegex(self.src,r'if swver=\$\(timeout 10 llama-swap --version')
 
 if __name__=='__main__': unittest.main()
+
+class ImageTokenOverride(unittest.TestCase):
+    """B1: per-model image_min/max_tokens (Qwen 576, ~576 vision tok/s frames); others keep defaults 1024."""
+    def test_models_json_values(self):
+        for q in (Q8,Q4):
+            self.assertEqual((REPO['models'][q]['image_min_tokens'],REPO['models'][q]['image_max_tokens']),(576,576))
+            self.assertEqual(REPO['models'][q]['media']['ctx'],49152)
+        self.assertEqual((REPO['defaults']['image_min_tokens'],REPO['defaults']['image_max_tokens']),(1024,1024))
+        self.assertEqual(cfginit.validate_registry(REPO,list(REPO['models'])),[])
+        self.assertEqual(cfginit.MEDIA_CTX_DEFAULT,32768)
+    def test_emitted_in_config(self):
+        t=cfg(49140)
+        for q in (Q4,Q8):
+            self.assertIn('"IMAGE_MIN_TOKENS=576"',block(t,q)); self.assertIn('"IMAGE_MAX_TOKENS=576"',block(t,q))
+            self.assertIn('"CTX_SIZE=49152"',block(t,q))
+        for m in (RP,LB,LR):
+            self.assertIn('"IMAGE_MIN_TOKENS=1024"',block(t,m)); self.assertIn('"IMAGE_MAX_TOKENS=1024"',block(t,m))
+            self.assertNotIn('=576"',block(t,m))
+    def test_need_mm_and_reserve(self):
+        self.assertEqual(cfginit.media_kv_mb(REPO['models'][Q4]['media']),2448.0)
+        self.assertEqual(cfginit.need_mm_mb(REPO['models'][Q4]['media']),24131)
+        self.assertEqual(cfginit.need_mm_mb(REPO['models'][Q8]['media']),38077)
+        self.assertIn('"CO_RESERVE_MB=25155"',block(cfg(49140),RP+'@co'))
+    def test_bad_value_rejected(self):
+        reg=json.loads(json.dumps(REPO)); reg['models'][Q4]['image_max_tokens']='576'
+        self.assertTrue(cfginit.validate_registry(reg,[Q4]))

@@ -24,9 +24,9 @@ TRAIN=131072
 # Run 3 [M] fit: two endpoints 262,144 -> 19,409 and 1,703,936 -> 48,295 MiB
 SLOPE=(48295-19409)/((1703936-262144)/1024); FIXED=19409-262144/1024*SLOPE
 QWEN_Q4_MB=46434-25973  # what Qwen3-Omni Q4 added beside Gemma @co [M]
-CO_Q4=24339             # cfginit CO_RESERVE_MB for Qwen Q4 at media ctx 32768 (need_mm 23,315 + 1024)
+CO_Q4=25155             # cfginit CO_RESERVE_MB for Qwen Q4 at media ctx 49152 (need_mm 24,131 + 1024)
 CO_Q4_8K=22707          # the same at the old media ctx 8192
-QWEN_KV_GROWTH=1632-408 # Qwen q8_0 KV 32768 vs the measured 8192 (GGUF maths [U])
+QWEN_KV_GROWTH=2448-408 # Qwen q8_0 KV 49152 vs the measured 8192 (GGUF maths [U])
 
 def measured_used(ctx): return FIXED+ctx/1024*SLOPE
 
@@ -88,14 +88,14 @@ class Fill(unittest.TestCase):
         free=A6000-measured_used(ctx)-QWEN_Q4_MB
         self.assertGreaterEqual(free,1024)                          # pair keeps 1 GiB (Run 3: 589,824 left 2,117)
         self.assertGreaterEqual(A6000-measured_used(ctx),CO_Q4)    # RTR's coexist check still passes
-    def test_coexist_media_ctx_32k(self):
-        # Gemma@co beside Qwen Q4 at media ctx 32768: the larger reserve costs the RP ~41k ctx
+    def test_coexist_media_ctx_48k(self):
+        # Gemma@co beside Qwen Q4 at media ctx 49152: the larger reserve costs the RP ~81k ctx vs the 8k reserve (~41k more than 32k did)
         ctx=budget(reserve=CO_Q4)['ctx_budget']; ctx8=budget(reserve=CO_Q4_8K)['ctx_budget']
-        self.assertEqual((ctx,ctx8),(462848,503808))
+        self.assertEqual((ctx,ctx8),(422400,503808))
         self.assertEqual(plan(ctx,want=1)[:3],(1,ctx,ctx))
         free=A6000-measured_used(ctx)-QWEN_Q4_MB-QWEN_KV_GROWTH
-        self.assertGreaterEqual(free,1024)                          # pair with Qwen at 32k keeps > 1 GiB (~4.0 GiB)
-        print(f'\nGemma@co beside Qwen Q4 @32k on A6000: ctx={ctx} pair free={free:.0f} MiB')
+        self.assertGreaterEqual(free,1024)                          # pair with Qwen at 48k keeps > 1 GiB (~4.0 GiB)
+        print(f'\nGemma@co beside Qwen Q4 @48k on A6000: ctx={ctx} pair free={free:.0f} MiB')
     def test_run3_phone_ctx_no_longer_coexists(self):
         # Provisional fork: the hand-set phone ctx 589,824 left 23,167 MiB free with Gemma alone [M],
         # under the new RTR need 24,339, so RTR would swap at that ctx
