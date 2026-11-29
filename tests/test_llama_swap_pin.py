@@ -169,7 +169,7 @@ class ImageTokenOverride(unittest.TestCase):
     """B1: per-model image_min/max_tokens (Qwen 576, ~576 vision tok/s frames); others keep defaults 1024."""
     def test_models_json_values(self):
         for q in (Q8,Q4):
-            self.assertEqual((REPO['models'][q]['image_min_tokens'],REPO['models'][q]['image_max_tokens']),(576,576))
+            self.assertEqual((REPO['models'][q]['image_min_tokens'],REPO['models'][q]['image_max_tokens']),(288,288))
             self.assertEqual(REPO['models'][q]['media']['ctx'],49152)
         self.assertEqual((REPO['defaults']['image_min_tokens'],REPO['defaults']['image_max_tokens']),(1024,1024))
         self.assertEqual(cfginit.validate_registry(REPO,list(REPO['models'])),[])
@@ -177,7 +177,7 @@ class ImageTokenOverride(unittest.TestCase):
     def test_emitted_in_config(self):
         t=cfg(49140)
         for q in (Q4,Q8):
-            self.assertIn('"IMAGE_MIN_TOKENS=576"',block(t,q)); self.assertIn('"IMAGE_MAX_TOKENS=576"',block(t,q))
+            self.assertIn('"IMAGE_MIN_TOKENS=288"',block(t,q)); self.assertIn('"IMAGE_MAX_TOKENS=288"',block(t,q))
             self.assertIn('"CTX_SIZE=49152"',block(t,q))
         for m in (RP,LB,LR):
             self.assertIn('"IMAGE_MIN_TOKENS=1024"',block(t,m)); self.assertIn('"IMAGE_MAX_TOKENS=1024"',block(t,m))
@@ -188,5 +188,5 @@ class ImageTokenOverride(unittest.TestCase):
         self.assertEqual(cfginit.need_mm_mb(REPO['models'][Q8]['media']),38077)
         self.assertIn('"CO_RESERVE_MB=25155"',block(cfg(49140),RP+'@co'))
     def test_bad_value_rejected(self):
-        reg=json.loads(json.dumps(REPO)); reg['models'][Q4]['image_max_tokens']='576'
+        reg=json.loads(json.dumps(REPO)); reg['models'][Q4]['image_max_tokens']='288'
         self.assertTrue(cfginit.validate_registry(reg,[Q4]))
