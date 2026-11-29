@@ -246,3 +246,21 @@ b12826, one slot). [M] is measured on the box; [U] is not established.
   cached hash shows up as a mismatch error.
 - The `models.json` `sha256` field covers only an entry's `url`. A non-HF
   mmproj, draft or embedding URL has no hash source and is always unverified.
+
+## Next time (parked 2026-11-28)
+
+Design discussion, not a fixed rule. User words, verbatim: "it would be nicer to
+chunk long videos, 1st chunk -> digest, digest + 2nd chunk -> digest, etc."
+This is a rolling digest over chunks. Nothing is built; the current code lowers
+fps so up to 120 frames span a long clip (2 fps x 288 tokens per frame, 60 s is
+about 35k tokens in the 49,152 context).
+
+Live checks still open (nothing was measured on a real box):
+- Dossier card in the video message (Make dossier without a generation turn).
+- The TauriTavern crash fixes (ffmpeg unload, blobs).
+- The new video settings (2 fps, 288 tokens, 120 frames, media ctx 49,152).
+- Qwen3-Omni at ctx 49,152: real VRAM (Q4 need is an estimate), compute-buffer
+  growth, timestamp tokens, and a live prompt_tokens count for a 60 s clip.
+- Fill-VRAM sizing on a real GPU.
+- Pantheon KV calibration (first start may OOM once; the retry covers it).
+- Webview memory with up to 120 frames extracted (user pick: test on the next run).
