@@ -146,8 +146,10 @@ class ConfigAndPlan(Base):
         self.assertEqual(p(MM,CO,[CO,MM])['mode'],'coexist')              # already loaded
     def test_plan_falls_back_to_co_reserve(self):
         self.router.media_needs_fn=lambda:(_ for _ in ()).throw(RuntimeError('no params'))
-        self.free[0]=6100; self.assertEqual(self.router.plan(MM,CO,[CO])['need_mb'],5000)
+        # CO_RESERVE_MB already carries the margin (cfginit): need = 5000 - 1024
+        self.free[0]=5000; self.assertEqual(self.router.plan(MM,CO,[CO])['need_mb'],5000-1024)
         self.assertEqual(self.router.plan(MM,CO,[CO])['mode'],'coexist')
+        self.free[0]=4999; self.assertEqual(self.router.plan(MM,CO,[CO])['mode'],'swap')
     def test_dry_run_touches_nothing(self):
         code,b=self.run_req(media_req(dry_run=True))
         self.assertEqual(code,200); res=b['rtr']

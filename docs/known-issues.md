@@ -112,12 +112,21 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   `CTX_SIZE=65536 PARALLEL=1` for Pantheon (loads, 30,207 MiB peak, 112 tok/s,
   44% of draft tokens accepted). The template's `PARALLEL=1` does not help,
   because the per-model `PARALLEL=auto` lines in `config.yaml` override it.
-  Not fixed.
+  Fixed in code, not yet measured on a GPU [U]: auto is now capped at 131,072
+  tokens in all and 2 trained-length slots (`AUTO_CTX_CAP`, `AUTO_SLOTS_CAP`),
+  so both models plan one slot of 131,072; a startup OOM is retried at half the
+  context and slots up to 3 starts (`oom_retries` in `serve_status.json`); and a
+  container `PARALLEL` now beats the per-model auto. Whether 131,072 fits beside
+  Gemma's and the MTP context's real compute buffers is untested; the retry is
+  the backstop. See [Slots](../README.md#slots).
 - Coexist reserve omits the margin. The planner coexists only when free VRAM
   is at least the need plus 1,024 MiB, but `CO_RESERVE_MB` is 21,683 without
   that margin. Run 2b saw 22,105 MiB free against 22,707 needed and swapped,
   although coexist fits: Gemma `@co` alone used 26,447 MiB and with Qwen Q4 the
-  total was 46,892 MiB, leaving 1,659 MiB (Q4 took about 20.4 GB). Not fixed.
+  total was 46,892 MiB, leaving 1,659 MiB (Q4 took about 20.4 GB). Fixed:
+  `CO_RESERVE_MB` is now the need plus `CO_MARGIN_MB` (1,024; a test keeps it
+  equal to the RTR's), 22,707 for Qwen Q4, so the `@co` RP leaves the room the
+  RTR rule checks for. Not yet measured on a GPU [U].
 - Dead-man did not destroy. `deadman.sh` ran `vastai destroy instance` without
   `-y`; CLI 1.8.3 prompts and aborts, so all 10 attempts failed and the
   instance stayed up about 17 minutes past the manual stop. Fixed: it now

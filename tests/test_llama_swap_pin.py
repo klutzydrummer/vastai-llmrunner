@@ -72,12 +72,12 @@ class CfginitMatrix(unittest.TestCase):
         self.assertEqual(sorted(vars_.values()),sorted([RP+'@co',Q4,LB,LR]))       # Q8 never coexists (F3=a)
         self.assertEqual(len(sets),1); toks=next(iter(sets.values()))
         self.assertEqual({vars_[t] for t in toks},{RP+'@co',Q4,LB,LR})
-        self.assertIn('"CO_RESERVE_MB=%d"'%cfginit.need_mm_mb(REPO['models'][Q4]['media']),text)  # Q18a: max need_mm
+        self.assertIn('"CO_RESERVE_MB=%d"'%(cfginit.need_mm_mb(REPO['models'][Q4]['media'])+1024),text)  # Q18a: max need_mm + margin
         self.assertEqual(text.count("@co':"),1)
     def test_24gb_drops_q4(self):
         text=cfg(24576);vars_,_s=routing(text)
         self.assertNotIn(Q4,vars_.values()); self.assertIn(LB,vars_.values())
-        self.assertIn('"CO_RESERVE_MB=%d"'%cfginit.need_mm_mb(REPO['models'][LB]['media']),text)
+        self.assertIn('"CO_RESERVE_MB=%d"'%(cfginit.need_mm_mb(REPO['models'][LB]['media'])+1024),text)
     def test_no_sets_without_vram_or_media(self):
         for text in (cfg(None),cfg(49140,(RP,)),cfg(49140,(RP,Q8)),cfg(4096)):   # 4 GB: even LFM3 (3366+1024) misses 88%
             self.assertNotIn('routing:',text); self.assertNotIn('@co',text); self.assertNotIn('CO_RESERVE_MB',text)
@@ -85,6 +85,48 @@ class CfginitMatrix(unittest.TestCase):
         text=cfg(49140);blk=text[text.index("  '%s':"%Q4):text.index("  '%s':"%LB)]
         self.assertIn('"CTX_SIZE=8192"',blk); self.assertIn('"PARALLEL=1"',blk)
         self.assertNotIn("%s-text'"%Q4,text); self.assertNotIn("%s@co'"%Q4,text)
+
+def block(text,mid):
+    i=text.index("  '%s':"%mid); j=text.find("\n  '",i+1)
+    return text[i:j if j>0 else len(text)]
+
+class CoReserveMargin(unittest.TestCase):
+    """Run 2b fix: the @co reserve carries the RTR's 1024 MiB margin."""
+    def test_margin_constants_agree(self):
+        sys.path.insert(0,ROOT); import rtr
+        self.assertEqual(cfginit.CO_MARGIN_MB,rtr.CO_MARGIN_MB); self.assertEqual(cfginit.CO_MARGIN_MB,1024)
+    def test_reserve_is_need_plus_margin(self):
+        need=cfginit.need_mm_mb(REPO['models'][Q4]['media'])
+        self.assertEqual(need,21683)   # Run 2b's CO_RESERVE_MB, which omitted the margin
+        self.assertIn('"CO_RESERVE_MB=22707"',block(cfg(49140),RP+'@co'))
+
+class ParallelPrecedence(unittest.TestCase):
+    """Run 2b fix: an explicit container PARALLEL wins over per-model auto."""
+    def text(self,env,rows_env=None):
+        rows=cfginit._registry_rows(REPO,[RP,Q4])
+        if rows_env: rows[0]['env'].update(rows_env)
+        with mock.patch.dict(os.environ,dict({'VRAM_MB':''},**env)),mock.patch.object(cfginit.subprocess,'run',side_effect=FileNotFoundError):
+            return cfginit.build_config({'models':rows,'settings':{}},49140)[0]
+    def test_default_auto(self):
+        with mock.patch.dict(os.environ,{}): os.environ.pop('PARALLEL',None); t=self.text({})
+        self.assertIn('"PARALLEL=auto"',block(t,RP)); self.assertIn('"PARALLEL=auto"',block(t,RP+'@co'))
+    def test_container_parallel_wins(self):
+        t=self.text({'PARALLEL':'1'})
+        for mid in (RP,RP+'-nomtp',RP+'-text',RP+'@co'):
+            b=block(t,mid); self.assertIn('"PARALLEL=1"',b); self.assertNotIn('PARALLEL=auto',b)
+        self.assertIn('"PARALLEL=1"',block(self.text({'PARALLEL':'2'}),Q4))   # media stays one slot
+    def test_container_auto_or_junk_is_auto(self):
+        for v in ('auto','','0','x'): self.assertIn('"PARALLEL=auto"',block(self.text({'PARALLEL':v}),RP),v)
+    def test_model_parallel_wins_over_container(self):
+        t=self.text({'PARALLEL':'1'},{'PARALLEL':'3'})
+        b=block(t,RP); self.assertIn('"PARALLEL=3"',b); self.assertEqual(b.count('PARALLEL='),1)
+    def test_registry_knobs(self):
+        reg={'models':{RP:dict(REPO['models'][RP],parallel=2,auto_ctx_cap=65536,auto_slots_cap=1)}}
+        self.assertEqual(cfginit.validate_registry(reg),[])
+        env=cfginit._registry_rows(reg,[RP])[0]['env']
+        self.assertEqual((env['PARALLEL'],env['AUTO_CTX_CAP'],env['AUTO_SLOTS_CAP']),('2','65536','1'))
+        bad={'models':{RP:dict(REPO['models'][RP],parallel=-1,auto_ctx_cap='big')}}
+        self.assertEqual(len(cfginit.validate_registry(bad)),2)
 
 class InitPin(unittest.TestCase):
     src=open(INIT).read()

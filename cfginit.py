@@ -35,7 +35,8 @@ REGISTRY_GOOD = "/app/models.json.good"
 CACHE_TYPES = {"f32","f16","bf16","q8_0","q4_0","q4_1","iq4_nl","q5_0","q5_1"}
 # registry knob -> env var serve.py reads
 KNOBS = {"cache_type_k":"CACHE_TYPE_K","cache_type_v":"CACHE_TYPE_V","ctx_size":"CTX_SIZE",
-         "gpu_layers":"GPU_LAYERS","fit":"FIT","ctx_overflow":"CTX_OVERFLOW","no_mtp":"NO_MTP"}
+         "gpu_layers":"GPU_LAYERS","fit":"FIT","ctx_overflow":"CTX_OVERFLOW","no_mtp":"NO_MTP",
+         "parallel":"PARALLEL","auto_ctx_cap":"AUTO_CTX_CAP","auto_slots_cap":"AUTO_SLOTS_CAP"}
 DEFAULT_ONLY = {"image_min_tokens":"IMAGE_MIN_TOKENS","image_max_tokens":"IMAGE_MAX_TOKENS",
                 "mtmd_batch_max_tokens":"MTMD_BATCH_MAX_TOKENS","mlock":"MLOCK"}
 URLS = {"url":"model_url","mmproj":"mmproj_url","draft":"draft_model_url"}
@@ -62,7 +63,8 @@ def _check_knobs(where, d, allowed, errs):
             errs.append(f"{where}: unknown key {k!r}"); continue
         if k in ("cache_type_k", "cache_type_v", "cache_type"):
             if v not in CACHE_TYPES: errs.append(f"{where}.{k}: {v!r} not in {sorted(CACHE_TYPES)}")
-        elif k in ("ctx_size", "gpu_layers", "image_min_tokens", "image_max_tokens", "mtmd_batch_max_tokens"):
+        elif k in ("ctx_size", "gpu_layers", "image_min_tokens", "image_max_tokens", "mtmd_batch_max_tokens",
+                   "parallel", "auto_ctx_cap", "auto_slots_cap"):
             if isinstance(v, bool) or not isinstance(v, int) or v < 0: errs.append(f"{where}.{k}: must be a non-negative integer")
         elif k == "fit":
             if v not in ("auto", "on", "off"): errs.append(f"{where}.fit: must be auto|on|off")
@@ -443,6 +445,12 @@ def co_media_fits(md, total_mb):
     with the reserve) needs GGUF metadata, so serve.py checks it at load."""
     return bool(md.get("coexist")) and bool(total_mb) and need_mm_mb(md) + CO_MARGIN_MB <= total_mb * 0.88
 
+def explicit_parallel(v):
+    """A slot count as a string when v names one (a positive integer), else ''
+    (unset, 0 or "auto" all mean: let serve.py plan it)."""
+    v = str(v if v is not None else "").strip()
+    return str(int(v)) if v.isdigit() and int(v) > 0 else ""
+
 def build_config(params, total_mb=None):
     lines = ["healthCheckTimeout: 3600", "sendLoadingState: true", "models:"]
     found = 0
@@ -471,12 +479,17 @@ def build_config(params, total_mb=None):
             variants.append(('-text', False, True, False))   # no mmproj, draft only
         # Q18a: one <rp>@co sibling per RP, reserving the largest need_mm of the
         # media it may run beside (all media that pass the static check here)
-        reserve = max((n for _mn, n in co), default=0) if not md else 0
+        # The reserve carries the RTR's margin (CO_MARGIN_MB, same 1024 MiB as
+        # rtr.CO_MARGIN_MB): Run 2b saw free 22105 MiB beside Gemma@co, short of
+        # the RTR rule need 21683 + 1024 = 22707, so it swapped although Qwen Q4
+        # fitted (46892 MiB used, 1659 free with both loaded).
+        reserve = max((n for _mn, n in co), default=0) + CO_MARGIN_MB if co and not md else 0
         if reserve:
             variants.append(('@co', True, True, False))
         for sfxv, use_mm, use_dm, no_mtp in variants:
             # One entry per variant: serve.py picks the slot count itself
-            # (PARALLEL=auto), and the editor's slot slider overrides it per model.
+            # (PARALLEL=auto unless set, see below), and the editor's slot
+            # slider overrides it per model.
             mid = f"{MN}{sfxv}"
             # Stems are unique, but a stem that already ends in a variant
             # suffix could still collide; a duplicate YAML key would drop a
@@ -500,6 +513,7 @@ def build_config(params, total_mb=None):
             if no_mtp:
                 lines.append(f'      - "NO_MTP=1"')
             own = dict(m.get("env") or {})
+            own_par = explicit_parallel(own.pop("PARALLEL", ""))
             if md: own["CTX_SIZE"] = str(md["ctx"])   # 3.3: media gets a fixed ctx, one slot
             for k, v in own.items():
                 if k != "NO_MTP" or not no_mtp:
@@ -512,7 +526,12 @@ def build_config(params, total_mb=None):
                 lines.append(f'      - "CO_RESERVE_MB={reserve}"')
                 rv = f"rp{len(co_sets) + 1}co"; co_vars[rv] = mid
                 co_sets.append((f"co{len(co_sets) + 1}", rv, list(mvars.values())))
-            lines.append(f'      - "PARALLEL={1 if md else "auto"}"')
+            # Slots: media always 1 (3.3); else the model's own parallel
+            # (models.json/params), else an explicit container PARALLEL (Run 2b:
+            # the template's PARALLEL=1 lost to the per-model auto written
+            # here), else auto.
+            par_v = "1" if md else (own_par or explicit_parallel(os.environ.get("PARALLEL")) or "auto")
+            lines.append(f'      - "PARALLEL={par_v}"')
             lines.append(f'      - "MODEL_ID={mid}"')
             lines.append(f"    cmd: python3 /tmp/serve.py ${{PORT}}")
             lines.append(f"    logFile: /tmp/serve-{mid}.log")

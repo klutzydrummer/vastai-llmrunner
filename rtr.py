@@ -366,8 +366,9 @@ class Router:
         free=self.free_vram(); p['free_mb']=free
         need=p['need_mb']
         if need is None:
+            # cfginit's reserve is need_mm + CO_MARGIN_MB; take the margin back off
             co=cfg['models'].get(rp,{}).get('CO_RESERVE_MB','')
-            need=int(co) if co.isdigit() else None; p['need_mb']=need
+            need=max(0,int(co)-CO_MARGIN_MB) if co.isdigit() else None; p['need_mb']=need
         if free is None or need is None:
             return dict(p,mode='swap',would_evict=[rp]+others,reason='free VRAM or media size unknown')
         if free<need+CO_MARGIN_MB:

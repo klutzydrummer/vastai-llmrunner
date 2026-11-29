@@ -195,6 +195,35 @@ budget on a 262k model gives 2 slots × 262,144 — and 1 slot when even one
 full-length slot doesn't fit. At most 8 slots (`MAX_SLOTS` env var), and never
 under 2048 tokens each.
 
+Auto is capped by default, because the compute buffers grow with the context
+and the planner's estimate does not (Run 2b: Gemma 12B auto-planned 3,356,672
+tokens over 8 slots and Pantheon with MTP 1,164,288 over 4, and both ran out of
+memory on an A6000):
+
+| env var | default | effect |
+|---|---|---|
+| `AUTO_CTX_CAP` | `131072` | auto total context (all slots) at most this; `0` = no cap |
+| `AUTO_SLOTS_CAP` | `2` | auto slots at most this (as this many trained-length slots); `0` = no cap |
+| `PARALLEL` | `auto` | a number fixes the slot count; set in the container env it applies to every chat model that does not set its own |
+| `OOM_RETRY` | `1` | `0` turns the out-of-memory retry below off |
+
+An explicit `CTX_SIZE` lifts both caps. An explicit `PARALLEL` (container env or
+a model's own) or the slot slider lifts the slot cap but keeps the context cap,
+so `PARALLEL=4` on a 131k model gives 4 slots of 32,768. Media models keep their
+fixed context and one slot. In `models.json` the knobs are `parallel`,
+`auto_ctx_cap` and `auto_slots_cap` (per model or in `defaults`).
+
+If llama-server still dies at startup with a CUDA out-of-memory error
+(`cudaMalloc failed: out of memory`, `failed to allocate ... compute buffers`
+or `failed to create MTP context`), `serve.py` starts it again at half the
+context and half the slots (one slot and 8,192 tokens at least), up to 3
+starts in all. The log shows `[serve] OOM at ctx=... par=...; retry 2/3 at
+ctx=... par=...`, and `serve_status.json` carries `oom_retries`, `ctx` and
+`par` (status `error` after the last start fails). To retry, `serve.py` stays
+the parent of llama-server: it relays the output, forwards SIGTERM, SIGINT and
+SIGHUP, and exits with llama-server's exit code; llama-server is killed if
+`serve.py` is.
+
 The **slots for <model>** slider under the status bar overrides that per
 model. It shows, as you drag it, what each slot count gives:
 
@@ -324,7 +353,9 @@ already running beside nothing else, the pass runs without a swap.
 
 RTR keeps the role-play model loaded and runs the media model beside it only
 when llama-swap's config has a coexist set for the pair and `nvidia-smi`
-shows enough free VRAM (the media model's need plus 1 GiB). Otherwise it
+shows enough free VRAM (the media model's need plus 1 GiB). The `<rp>@co`
+variant leaves that much free: its `CO_RESERVE_MB` is the largest need of the
+media allowed beside it plus the same 1,024 MiB (`CO_MARGIN_MB`). Otherwise it
 **swaps**: it unloads the role-play model, loads the media model, runs the
 pass, unloads the media model and reloads the role-play model with a
 one-token request. The reload runs even when a step fails.
@@ -389,7 +420,7 @@ name from `presets`. `DEFAULT_MODEL` works as before.
 > `/app/params.json` > `MODEL_URL*` env. `MODELS` unset: unchanged (params.json >
 env). Registry models are *not* re-masked by params.json: their per-model knobs
 (`cache_type[_k/_v]`, `ctx_size`, `gpu_layers`, `fit`, `ctx_overflow`, `no_mtp`,
-merged over the top-level `defaults`) override the global **Settings** for that
+`parallel`, `auto_ctx_cap`, `auto_slots_cap` (see [Slots](#slots)), merged over the top-level `defaults`) override the global **Settings** for that
 model; other settings still come from params.json/env. While `MODELS` is active
 the editor shows the registry as authoritative; edits to the model rows are
 ignored on save (Settings and Embeddings still save).

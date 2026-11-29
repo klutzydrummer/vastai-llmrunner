@@ -24,7 +24,13 @@ Delay: header X-Fake-Delay (seconds) or control/env delay_s, applied before repl
 
 Run: python3 tools/fakeserve/fake_llama_server.py [--port N] [--model NAME]
      (env FAKE_PORT, FAKE_MODEL, FAKE_MODE, FAKE_DELAY_S). Port 0 picks a free one;
-the chosen address is printed as "listening 127.0.0.1:<port>".
+the chosen address is printed as "listening 127.0.0.1:<port>", then llama-server's
+"main: server is listening on http://127.0.0.1:<port>" line. llama-server flags it
+does not use (--model, --ubatch-size, ...) are accepted and ignored.
+OOM injection (serve.py's retry, Run 2b): with --oom-above-ctx N (env
+FAKE_OOM_ABOVE_CTX), a start with --ctx-size above N prints the CUDA OOM text of
+--oom-kind cuda|compute|mtp (env FAKE_OOM_KIND, default cuda) and exits 1 before
+listening, the way llama-server dies on a too-large plan.
 """
 import argparse,copy,json,os,re,sys,threading,time
 from http.server import HTTPServer,BaseHTTPRequestHandler
@@ -166,15 +172,30 @@ class FakeLlamaServer:
                 self.send(code,obj)
         return H
 
+# what llama-server prints when a start runs out of VRAM (Run 2b logs, 2026-11-28)
+OOM_TEXT={'cuda':['ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8455.00 MiB on device 0: cudaMalloc failed: out of memory',
+                  'graph_reserve: failed to allocate compute buffers'],
+          'compute':['llama_init_from_model: failed to allocate CUDA0 compute buffers'],
+          'mtp':['common_init_from_params: failed to create MTP context']}
+
 def main(argv=None):
     ap=argparse.ArgumentParser(description='fake llama-server (loopback only)')
     ap.add_argument('--port',type=int,default=int(os.environ.get('FAKE_PORT') or 0))
     ap.add_argument('--model',default=os.environ.get('FAKE_MODEL') or 'fake-model')
     ap.add_argument('--mode',choices=MODES,default=None)
     ap.add_argument('--delay',type=float,default=None)
-    a=ap.parse_args(argv)
+    ap.add_argument('--ctx-size',type=int,default=0)
+    ap.add_argument('--parallel',type=int,default=1)
+    ap.add_argument('--oom-above-ctx',type=int,default=int(os.environ.get('FAKE_OOM_ABOVE_CTX') or 0))
+    ap.add_argument('--oom-kind',choices=sorted(OOM_TEXT),default=os.environ.get('FAKE_OOM_KIND') or 'cuda')
+    a,_rest=ap.parse_known_args(argv)
+    if a.oom_above_ctx and a.ctx_size>a.oom_above_ctx:
+        print(f'fake: ctx={a.ctx_size} parallel={a.parallel} > {a.oom_above_ctx}',flush=True)
+        for line in OOM_TEXT[a.oom_kind]: print(line,flush=True)
+        sys.exit(1)
     s=FakeLlamaServer(a.port,a.model,a.mode,a.delay)
     print(f'listening {HOST}:{s.port}',flush=True)
+    print(f'main: server is listening on http://{HOST}:{s.port}',flush=True)
     try: s.httpd.serve_forever()
     except KeyboardInterrupt: pass
 

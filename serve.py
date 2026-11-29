@@ -815,6 +815,26 @@ MODEL_ID=os.environ.get('MODEL_ID','') or os.path.basename(mp).rsplit('.gguf',1)
 SLOTS_DIR='/app/slots';CTX_BUDGET_DIR='/app/ctx_budget'
 MAX_SLOTS=_int_setting('MAX_SLOTS',8,1,64)
 MIN_SLOT_CTX=2048
+# Default cap on auto (Run 2b, 2026-11-28): auto filled the KV budget with
+# trained-length slots, e.g. Gemma 12B ctx=3,356,672 (8 x 419,584) and Pantheon
+# ctx=1,164,288 (4 x 291,072) on an A6000, and both OOMed on compute buffers that
+# grow with ctx (8455 MiB and an MTP context of 5869 MiB) while the plan assumed
+# ~1.5 GB. AUTO_CTX_CAP bounds the total ctx and AUTO_SLOTS_CAP the slot count
+# (as AUTO_SLOTS_CAP x trained ctx) when they are left to auto; an explicit
+# CTX_SIZE lifts both, and an explicit PARALLEL or the slot slider lifts the slot
+# cap. 0 turns a cap off. models.json may set them per model.
+AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',131072,0,1<<30)
+AUTO_SLOTS_CAP=_int_setting('AUTO_SLOTS_CAP',2,0,64)
+def auto_budget_cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap):
+    """(budget, note): the KV budget bounded by the auto caps. Nothing changes
+    with an explicit CTX_SIZE; an explicit slot count keeps only the ctx cap."""
+    if explicit_ctx: return budget,''
+    cap=budget;why=[]
+    if ctx_cap>0 and ctx_cap<cap: cap=ctx_cap;why=[f'AUTO_CTX_CAP={ctx_cap}']
+    if not want and slots_cap>0 and train>0 and slots_cap*train<cap:
+        cap=slots_cap*train;why=[f'AUTO_SLOTS_CAP={slots_cap} x trained {train}']
+    if cap>=budget: return budget,''
+    return max(512,cap),f'auto capped {budget} -> {max(512,cap)} ({why[0]})'
 def model_file(d,mid): return os.path.join(d,''.join(c if c.isalnum() or c in '._-' else '_' for c in mid))
 def plan_slots(budget,train,mode,want=0):
     """(slots, per-slot ctx, min, max, auto) for a total budget. Fewer slots
@@ -839,6 +859,9 @@ try:
 except OSError: pass
 n_ctx_train=scalar(P('context_length',0))
 ctx_train_known=n_ctx_train>0
+ctx_budget_raw=ctx_budget
+ctx_budget,cap_note=auto_budget_cap(ctx_budget,n_ctx_train,int(os.environ.get('CTX_SIZE','0') or 0)>0,want,AUTO_CTX_CAP,AUTO_SLOTS_CAP)
+if cap_note: print(f'[serve] {cap_note}',flush=True)
 par,per,slots_min,slots_max,slots_auto=plan_slots(ctx_budget,n_ctx_train,co,want)
 if want and par!=want: print(f'[serve] warn: {slots_src} asked for {want} slots, allowed {slots_min}-{slots_max} — using {par}',flush=True)
 if slots_src!='auto' and par==slots_auto: slots_src+=' (= auto)'
@@ -870,7 +893,8 @@ vram_used_mb=int(wm+pm2+kv_used/1048576+compute_total/1048576)
 print(f'[serve] arch={arch} nl={nl} nkv={nkv} nh={nh} nk={nk} hd={hd} ffn={ffn}',flush=True)
 print(f'[serve] ctx={ctx} per_slot={ctx//par} batch={batch} ubatch={ub} par={par}',flush=True)
 print(f'[serve] weights={wm:.0f}MB mmproj={pm2:.0f}MB draft={pdraft:.0f}MB embed={pembed:.0f}MB kv={kv_used/1048576:.0f}MB compute~{compute_total/1048576:.0f}MB',flush=True)
-write_status({'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src})
+load_st={'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'ctx_budget_raw':ctx_budget_raw,'ctx_cap_note':cap_note,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src,'oom_retries':0}
+write_status(load_st)
 args=['--model',mp,'--ctx-size',str(ctx),'--batch-size',str(batch),'--ubatch-size',str(ub),'--parallel',str(par)]
 args+=['--host','0.0.0.0','--port',PORT]
 args+=['--cache-type-k',ct,'--cache-type-v',ctv]
@@ -947,14 +971,106 @@ if want_fit:
         print(f'[serve] fit={want_fit}'+('' if fit!='auto' else ' (auto: MTP speculation is on)'),flush=True)
     else:
         print(f'[serve] warn: {binary} has no --fit flag, leaving memory fitting as-is',flush=True)
-print(f'[serve] exec {binary} {args}',flush=True)
-write_status({'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,
-              'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),
-              'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src,
-              'cmd':binary+' '+' '.join(args)})
+# ── OOM retry (Run 2b) ────────────────────────────────────────────────────────
+# The planner's compute estimate does not grow with ctx, so a plan can still
+# fail to load. When llama-server dies in startup on a CUDA out-of-memory error,
+# serve.py starts it again at half the ctx and half the slots (one slot and
+# OOM_MIN_CTX at least), OOM_MAX_ATTEMPTS starts in all, and reports the count
+# in serve_status.json (oom_retries). serve.py stays the parent so it can retry:
+# it relays llama-server's output to llama-swap's log, forwards SIGTERM/SIGINT/
+# SIGHUP, the child dies with it (PR_SET_PDEATHSIG), and it exits with
+# llama-server's exit code. OOM_RETRY=0 restores the plain exec.
+OOM_PATTERNS=('cudaMalloc failed: out of memory',r'failed to allocate .*compute buffer','failed to create MTP context')
+# llama-server's startup-done line (tools/server/server.cpp prints "main: server
+# is listening on ..."; the exact wording per build is UNVERIFIED); an OOM after
+# it is a runtime failure and is not retried.
+READY_PATTERNS=('server is listening','HTTP server listening')
+OOM_MAX_ATTEMPTS=3
+OOM_MIN_CTX=8192
+def oom_shrink(ctx,par,floor=OOM_MIN_CTX):
+    """(ctx, par) for the next start after an OOM: both halved, ctx to a multiple
+    of 256 and not below floor (or below ctx itself), par not below 1. None when
+    nothing is left to shrink."""
+    n=max(1,par//2)
+    c=max(min(floor,ctx),(ctx//2//256)*256)
+    return None if (c,n)==(ctx,par) else (c,n)
+def retune_args(args,ctx,par,batch,train,yarn):
+    """args with --ctx-size/--parallel/--batch-size replaced and the YaRN flags
+    redone for the new per-slot ctx (dropped once a slot fits the trained ctx)."""
+    out=[];skip=0
+    for a in args:
+        if skip: skip-=1; continue
+        if a in ('--rope-scaling','--rope-scale','--yarn-orig-ctx'): skip=1; continue
+        out.append(a)
+    for flag,v in (('--ctx-size',ctx),('--parallel',par),('--batch-size',min(batch,ctx))):
+        if flag in out: out[out.index(flag)+1]=str(v)
+        else: out+=[flag,str(v)]
+    per=ctx//par
+    if yarn and train>0 and per>train:
+        out+=['--rope-scaling','yarn','--rope-scale',f'{per/train:.4f}','--yarn-orig-ctx',str(train)]
+    return out
+def _pdeathsig():
+    """Child side of Popen: get SIGKILL if serve.py dies, so a killed serve.py
+    never leaves a llama-server holding the port and the VRAM."""
+    try:
+        import ctypes,signal as _sg
+        ctypes.CDLL('libc.so.6',use_errno=True).prctl(1,int(_sg.SIGKILL))   # PR_SET_PDEATHSIG
+    except Exception: pass
+def supervise(binary,args,ctx,par,st,shrink,attempts=OOM_MAX_ATTEMPTS,state=None,signals=True):
+    """Run llama-server, retrying a startup OOM via shrink(ctx, par) -> (ctx, par,
+    args) or None. Returns the exit code of the last llama-server. `state` (a dict)
+    gets the live child and progress for callers and tests."""
+    import re as _re,signal as _sg
+    state=state if state is not None else {}
+    oom_re=_re.compile('|'.join(OOM_PATTERNS));ready_re=_re.compile('|'.join(READY_PATTERNS))
+    if signals:
+        def _fwd(sig,_frame):
+            state['stopping']=True
+            ch=state.get('child')
+            if ch and ch.poll() is None:
+                try: ch.send_signal(sig)
+                except OSError: pass
+        for _s in (_sg.SIGTERM,_sg.SIGINT,_sg.SIGHUP): _sg.signal(_s,_fwd)
+    n=1;retries=0
+    while True:
+        if state.get('stopping'): return 143   # stopped between two attempts
+        print(f'[serve] exec {binary} {args}'+(f' (attempt {n}/{attempts})' if n>1 else ''),flush=True)
+        write_status(dict(st,ctx=ctx,par=par,n_ctx_per_slot=ctx//par,oom_retries=retries,ts=int(time.time()),cmd=binary+' '+' '.join(args)))
+        p=sp.Popen([binary]+args,stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',bufsize=1,preexec_fn=_pdeathsig)
+        state.update(child=p,attempt=n,ctx=ctx,par=par,ready=False)
+        oom=ready=False
+        for line in p.stdout:
+            sys.stdout.write(line);sys.stdout.flush()
+            if not ready and ready_re.search(line):
+                ready=True;state['ready']=True
+                if retries: write_status(dict(st,ctx=ctx,par=par,n_ctx_per_slot=ctx//par,oom_retries=retries,ts=int(time.time()),cmd=binary+' '+' '.join(args)))
+            elif not ready and oom_re.search(line): oom=True
+        rc=p.wait();p.stdout.close()
+        if not oom or ready or state.get('stopping'): return rc
+        nxt=shrink(ctx,par) if n<attempts else None
+        if nxt is None:
+            msg=(f'llama-server ran out of VRAM at ctx={ctx} par={par} after {n} attempt(s)'
+                 +('' if n<attempts else f' (OOM_MAX_ATTEMPTS={attempts})')+'; set a smaller CTX_SIZE/PARALLEL')
+            print(f'[serve] ERROR: {msg}',flush=True)
+            write_status(dict(st,status='error',error=msg,ctx=ctx,par=par,n_ctx_per_slot=ctx//par,oom_retries=retries,ts=int(time.time())))
+            return rc or 1
+        c2,p2,args=nxt;n+=1;retries+=1
+        print(f'[serve] OOM at ctx={ctx} par={par}; retry {n}/{attempts} at ctx={c2} par={p2}',flush=True)
+        ctx,par=c2,p2
 for _p in [mp]+([mmp] if mmp and os.path.isfile(mmp) else [])+([dmp] if dmp and os.path.isfile(dmp) else []):
     try: open(_p+'.pid','w').write(str(os.getpid()))
     except: pass
 _lib_dir=os.path.dirname(os.path.realpath(binary))
 os.environ['LD_LIBRARY_PATH']=_lib_dir+(':'+os.environ['LD_LIBRARY_PATH'] if os.environ.get('LD_LIBRARY_PATH') else '')
-os.execv(binary,[binary]+args)
+if os.environ.get('OOM_RETRY','1').strip()=='0':
+    # the old path: hand the process over to llama-server, no retry
+    print(f'[serve] exec {binary} {args}',flush=True)
+    write_status(dict(load_st,cmd=binary+' '+' '.join(args)))
+    os.execv(binary,[binary]+args)
+_explicit_batch=int(os.environ.get('BATCH_SIZE','0') or 0)
+def _shrink(ctx,par):
+    nxt=oom_shrink(ctx,par)
+    if nxt is None: return None
+    c,n=nxt
+    return c,n,retune_args(args,c,n,_explicit_batch or batch_cap(c,ub),n_ctx_train if ctx_train_known else 0,bool(rope_args))
+sys.exit(supervise(binary,args,ctx,par,load_st,_shrink))
