@@ -222,19 +222,35 @@ def nvidia_info():
     except Exception:
         return None
 
-def llama_build():
-    """llama-server --version, recorded per dossier as info only (Q21)."""
-    for p in ['/app/llama-server','/llama-server']:
-        if os.path.isfile(p): exe=p; break
-    else:
-        import shutil; exe=shutil.which('llama-server')
+def parse_build(text):
+    """'version: 1.1.0-dev (build 12826, commit 8e23278c7)' -> 'b12826 (8e23278c7)'."""
+    m=re.search(r'\bbuild (\d+)(?:, commit ([0-9a-f]+))?',text or '')
+    if not m: return None
+    return f'b{m.group(1)}'+(f' ({m.group(2)})' if m.group(2) else '')
+
+def build_env(exe,env=None):
+    """llama-server's shared libs (libllama-server-impl.so) sit next to it, and
+    Run 2b's --version failed to load them without that directory on
+    LD_LIBRARY_PATH; prepend it, keeping any existing value."""
+    env=dict(os.environ if env is None else env)
+    d=os.path.dirname(os.path.abspath(exe)); old=env.get('LD_LIBRARY_PATH','')
+    env['LD_LIBRARY_PATH']=d+(':'+old if old else '')
+    return env
+
+def llama_build(exe=None):
+    """llama-server --version as 'b<build> (<commit>)', recorded per dossier as
+    info only (Q21); None when the binary is missing or prints no build."""
+    if not exe:
+        for p in ['/app/llama-server','/llama-server']:
+            if os.path.isfile(p): exe=p; break
+        else:
+            import shutil; exe=shutil.which('llama-server')
     if not exe: return None
     try:
-        r=subprocess.run([exe,'--version'],capture_output=True,text=True,timeout=30)
-        for line in (r.stdout+'\n'+r.stderr).splitlines():
-            if 'version' in line.lower(): return line.strip()
-    except Exception: pass
-    return None
+        r=subprocess.run([exe,'--version'],capture_output=True,text=True,timeout=30,env=build_env(exe))
+        if r.returncode!=0: return None
+        return parse_build(r.stdout+'\n'+r.stderr)
+    except Exception: return None
 
 def dl_path(url,model_dir):
     """Where serve.py's dl() puts a URL (both downloaders end at this path)."""

@@ -5,6 +5,11 @@ PASS_KEYS = ["HF_TOKEN","DOWNLOADER","HF_BACKEND","DOWNLOAD_CONNECTIONS",
              "DOWNLOAD_PARALLEL","CACHE_TYPE_K","CACHE_TYPE_V",
              "GPU_LAYERS","MLOCK","IMAGE_MIN_TOKENS","IMAGE_MAX_TOKENS",
              "MTMD_BATCH_MAX_TOKENS","COMPUTE_FRACTION","CTX_OVERFLOW","FIT"]
+# Secrets in PASS_KEYS never go into config.yaml (Run 2b found a plaintext
+# HF_TOKEN in every model's env there). write_secrets() puts HF_TOKEN in a 0600
+# file that serve.py and embed.py read; see README "HF_TOKEN".
+SECRET_KEYS = {"HF_TOKEN"}
+HF_TOKEN_FILE = os.environ.get("HF_TOKEN_FILE", "/app/hf_token")
 # Settings for the always-on embeddings sidecar (embed.py), which runs outside
 # llama-swap so embeddings stay available while chat models are swapped.
 EMBED_KEYS = ["EMBED_MODEL_URL","EMBED_GPU_LAYERS","EMBED_CTX","EMBED_POOLING",
@@ -373,8 +378,30 @@ def save_params(params):
     settings = {k: (params.get("settings", {}).get(k) or "").strip() for k in PASS_KEYS}
     embedding = {k: (params.get("embedding", {}).get(k) or "").strip() for k in EMBED_KEYS}
     p = {"models": models, "settings": settings, "embedding": embedding}
-    open(PARAMS_FILE, "w").write(json.dumps(p, indent=2))
+    _write_private(PARAMS_FILE, json.dumps(p, indent=2))   # carries HF_TOKEN
     return p
+
+def _write_private(path, text):
+    """Write a 0600 file atomically (the mode is set before any byte lands)."""
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+def write_secrets(params, path=None):
+    """HF_TOKEN from the effective settings (params.json, else the container
+    env) goes to HF_TOKEN_FILE (0600); no token removes the file."""
+    path = path or HF_TOKEN_FILE
+    tok = (params.get("settings", {}).get("HF_TOKEN") or "").strip()
+    if tok:
+        _write_private(path, tok + "\n")
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
 
 def model_stem(url):
     """Config-safe name for a GGUF URL: the file name, without any query string
@@ -520,7 +547,7 @@ def build_config(params, total_mb=None):
                     lines.append(f'      - "{k}={v}"')
             for k in PASS_KEYS:
                 v = params.get("settings", {}).get(k)
-                if v and k not in own:
+                if v and k not in own and k not in SECRET_KEYS:
                     lines.append(f'      - "{k}={v}"')
             if sfxv == '@co':
                 lines.append(f'      - "CO_RESERVE_MB={reserve}"')
@@ -551,7 +578,7 @@ def build_config(params, total_mb=None):
         lines.append(f'      - "IMG_FLAGS={" ".join(r["flags"])}"')
         for k in PASS_KEYS:
             v = params.get("settings", {}).get(k)
-            if v and (k.startswith("DOWNLOAD") or k.startswith("HF_")):
+            if v and (k.startswith("DOWNLOAD") or k.startswith("HF_")) and k not in SECRET_KEYS:
                 lines.append(f'      - "{k}={v}"')
         lines.append(f'      - "MODEL_ID={mid}"')
         lines.append(f"    cmd: python3 /tmp/imgserve.py ${{PORT}}")
@@ -598,6 +625,7 @@ def migrate_default_model(cfg):
 def main():
     params = load_params()
     cfg, found = build_config(params)
+    write_secrets(params)
     write_config(cfg)
     migrate_default_model(cfg)
     print(f"[init] wrote /app/config.yaml with {found} model(s)", flush=True)

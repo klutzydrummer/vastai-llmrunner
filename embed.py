@@ -31,6 +31,12 @@ _FATAL_ARIA2C_CODES=frozenset({3,9,17,18,25})
 
 def log(*a): print('[embed]',*a,flush=True)
 
+def hf_token():
+    # Same source as serve.py: cfginit's 0600 token file, else the env.
+    try: t=open(os.environ.get('HF_TOKEN_FILE','/app/hf_token')).read().strip()
+    except OSError: t=''
+    return t or os.environ.get('HF_TOKEN','')
+
 def dl_connections():
     """aria2c connections per file, shared with serve.py's DOWNLOAD_CONNECTIONS
     setting (params.json first, then the env var)."""
@@ -141,7 +147,7 @@ def download(url):
             open(mark,'a').close()
             _fetch(url)
         try:
-            result=dlverify.verify(dest,url,MODEL_DIR,redownload,token=os.environ.get('HF_TOKEN',''),
+            result=dlverify.verify(dest,url,MODEL_DIR,redownload,token=hf_token(),
                                    status=status,log=lambda m:log(m.replace('[verify] ','',1)))
         except BaseException:
             _try_remove(mark); raise
@@ -164,7 +170,7 @@ def _fetch(url):
     if os.path.isfile(dest):
         log(f'cached: {name}')
         return dest
-    token=os.environ.get('HF_TOKEN','')
+    token=hf_token()
     conns=dl_connections()
     size=remote_size(url,token)
     delay=10

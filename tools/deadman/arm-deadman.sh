@@ -3,6 +3,9 @@
 # usage: arm-deadman.sh <instance-id> <"YYYY-MM-DD HH:MM:SS" UTC | +minutes>
 # env: UNIT_PREFIX (default vast-deadman), UNIT_DIR (default ~/.config/systemd/user),
 #      and VASTAI, LOG, RETRY_SLEEP, MAX_ATTEMPTS passed through to deadman.sh.
+# Arm a backup with a different UNIT_PREFIX for the same instance, e.g.
+#   UNIT_PREFIX=vast-deadman2 arm-deadman.sh <id> "<T0+95 UTC>"
+# (docs/rental-runbook.md: never rely on one dead-man).
 set -euo pipefail
 ID=${1:?usage: arm-deadman.sh <instance-id> <UTC time|+minutes>}
 WHEN=${2:?usage: arm-deadman.sh <instance-id> <UTC time|+minutes>}

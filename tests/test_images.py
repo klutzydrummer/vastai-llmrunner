@@ -105,9 +105,10 @@ class Config(Base):
         cfg,found=cfginit.build_config(p)
         self.assertEqual(cfg.count("'Alpha-Q8_0':"),1); self.assertEqual(found,1)
     def test_download_settings_passed(self):
-        self.write(); p=cfginit.load_params(); p['settings']={'HF_TOKEN':'x','GPU_LAYERS':'5'}
+        self.write(); p=cfginit.load_params(); p['settings']={'HF_TOKEN':'x','HF_BACKEND':'hf_xet','GPU_LAYERS':'5'}
         e=cfginit.build_config(p)[0]; e=e[e.index(f"  '{Z}':"):]
-        self.assertIn('"HF_TOKEN=x"',e); self.assertNotIn('GPU_LAYERS',e)
+        self.assertIn('"HF_BACKEND=hf_xet"',e); self.assertNotIn('GPU_LAYERS',e)
+        self.assertNotIn('HF_TOKEN',e)   # secrets go to cfginit.HF_TOKEN_FILE, never config.yaml
 
 class Launcher(unittest.TestCase):
     def test_sd_args(self):

@@ -535,6 +535,7 @@ class H(BaseHTTPRequestHandler):
                 cfginit.save_params(json.loads(body.decode()))
                 params,_src=cfginit.load_params(with_source=True)  # registry (MODELS) still wins for the model list
                 cfg,found=cfginit.build_config(params)
+                cfginit.write_secrets(params)
                 cfginit.write_config(cfg,CONFIG)
                 unload_all()
                 if params.get('embedding',{})!=before:
@@ -550,6 +551,7 @@ class H(BaseHTTPRequestHandler):
                 if os.path.exists(cfginit.PARAMS_FILE): os.remove(cfginit.PARAMS_FILE)
                 params=cfginit.load_params()
                 cfg,found=cfginit.build_config(params)
+                cfginit.write_secrets(params)
                 cfginit.write_config(cfg,CONFIG)
                 unload_all()
                 threading.Thread(target=restart_embed,daemon=True).start()

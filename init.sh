@@ -5,6 +5,24 @@ LOG(){ echo "[$(date '+%H:%M:%S')] [init] $*"; }
 ERR(){ echo "[$(date '+%H:%M:%S')] [init] ERROR: $*" >&2; }
 die(){ ERR "$*"; exit 1; }
 
+# ── ssh self-heal ─────────────────────────────────────────────────────────────
+# sshd's StrictModes refuses keys when /root or /root/.ssh has loose modes or
+# the wrong owner. One Vast host (machine 159135, Run 2) failed with "bad
+# ownership or modes for file /root/.ssh/authorized_keys". Run 2b passed this
+# as --onstart-cmd, but `vastai update template` returns 410 and --env on
+# create replaces the template env, so it lives here now. Runs first, before
+# anything that can fail; every step is guarded so a missing file or a
+# non-root run never aborts init (set -e). SSH_SELFHEAL_ROOT is for tests.
+ssh_selfheal(){
+    local r="${SSH_SELFHEAL_ROOT:-/root}"
+    chmod 755 "$r" 2>/dev/null || true
+    mkdir -p "$r/.ssh" 2>/dev/null || true
+    chmod 700 "$r/.ssh" 2>/dev/null || true
+    chmod 600 "$r/.ssh/authorized_keys" 2>/dev/null || true
+    chown -R root:root "$r/.ssh" 2>/dev/null || true
+}
+ssh_selfheal
+
 # Release assets are named by Go arch. Some hosts (e.g. GH200) are aarch64,
 # where an amd64 binary fails with "Exec format error".
 case "$(uname -m)" in

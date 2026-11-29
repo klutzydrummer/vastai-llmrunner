@@ -3,7 +3,14 @@ PORT=sys.argv[1]
 MODEL_URL=os.environ['MODEL_URL']
 MMPROJ_URL=os.environ.get('MMPROJ_URL','')
 DRAFT_MODEL_URL=os.environ.get('DRAFT_MODEL_URL','')
-HF_TOKEN=os.environ.get('HF_TOKEN','')
+def _hf_token():
+    # cfginit writes the effective token (cfgedit UI/params.json, else the
+    # container env) to a 0600 file instead of config.yaml; the inherited env
+    # is the fallback when the file is absent.
+    try: t=open(os.environ.get('HF_TOKEN_FILE','/app/hf_token')).read().strip()
+    except OSError: t=''
+    return t or os.environ.get('HF_TOKEN','')
+HF_TOKEN=_hf_token()
 DOWNLOADER=os.environ.get('DOWNLOADER','aria2c')
 HF_BACKEND=os.environ.get('HF_BACKEND','hf_xet')
 _dl_override='/app/downloader'

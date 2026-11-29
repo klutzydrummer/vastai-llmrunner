@@ -24,6 +24,12 @@ verifies with `vastai show instances --raw | jq`, logs to `LOG`, and sends
 `notify-send` and exits 1 on failure. Env: `VASTAI`, `LOG`, `RETRY_SLEEP`,
 `MAX_ATTEMPTS`, `UNIT_PREFIX`, `UNIT_DIR`.
 
+Arm a second dead-man as a backup with a different `UNIT_PREFIX`
+(`UNIT_PREFIX=vast-deadman2 tools/deadman/arm-deadman.sh <id> "<T0+95 UTC>"`);
+disarm it the same way. Agent shells need `XDG_RUNTIME_DIR` and
+`DBUS_SESSION_BUS_ADDRESS` exported for `systemctl --user`. The full rental
+checklist is [rental-runbook.md](rental-runbook.md).
+
 ## Teardown order
 Always in this exact order; never disarm first:
 1. `vastai destroy instance <id> -y`. The `-y` is required: without it the

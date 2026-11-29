@@ -25,7 +25,9 @@ Delay: header X-Fake-Delay (seconds) or control/env delay_s, applied before repl
 Run: python3 tools/fakeserve/fake_llama_server.py [--port N] [--model NAME]
      (env FAKE_PORT, FAKE_MODEL, FAKE_MODE, FAKE_DELAY_S). Port 0 picks a free one;
 the chosen address is printed as "listening 127.0.0.1:<port>", then llama-server's
-"main: server is listening on http://127.0.0.1:<port>" line. llama-server flags it
+"main: server is listening on http://127.0.0.1:<port>" line. --version prints the
+real build line on stderr; with env FAKE_REQUIRE_LIBDIR it first fails like the
+box did unless that directory is on LD_LIBRARY_PATH. llama-server flags it
 does not use (--model, --ubatch-size, ...) are accepted and ignored.
 OOM injection (serve.py's retry, Run 2b): with --oom-above-ctx N (env
 FAKE_OOM_ABOVE_CTX), a start with --ctx-size above N prints the CUDA OOM text of
@@ -178,7 +180,21 @@ OOM_TEXT={'cuda':['ggml_backend_cuda_buffer_type_alloc_buffer: allocating 8455.0
           'compute':['llama_init_from_model: failed to allocate CUDA0 compute buffers'],
           'mtp':['common_init_from_params: failed to create MTP context']}
 
+VERSION_TEXT='version: 1.1.0-dev (build 12826, commit 8e23278c7)\nbuilt with GNU 13.3.0 for Linux x86_64'
+
+def print_version():
+    """--version like the real box (Run 2b): without the binary's directory on
+    LD_LIBRARY_PATH (env FAKE_REQUIRE_LIBDIR names it) the loader fails first."""
+    need=os.environ.get('FAKE_REQUIRE_LIBDIR')
+    if need and need not in os.environ.get('LD_LIBRARY_PATH','').split(':'):
+        print('llama-server: error while loading shared libraries: libllama-server-impl.so: '
+              'cannot open shared object file: No such file or directory',file=sys.stderr,flush=True)
+        sys.exit(127)
+    print(VERSION_TEXT,file=sys.stderr,flush=True)
+    sys.exit(0)
+
 def main(argv=None):
+    if '--version' in (sys.argv[1:] if argv is None else argv): print_version()
     ap=argparse.ArgumentParser(description='fake llama-server (loopback only)')
     ap.add_argument('--port',type=int,default=int(os.environ.get('FAKE_PORT') or 0))
     ap.add_argument('--model',default=os.environ.get('FAKE_MODEL') or 'fake-model')

@@ -72,6 +72,17 @@ when present.
 The filter never hides everything: if neither a running nor a default model
 matches the listing, the full list is served as before.
 
+## Rentals
+
+Renting a Vast box? Follow [docs/rental-runbook.md](docs/rental-runbook.md)
+(dead-man twice, destroy first with `-y`, relay recipe) and
+[docs/deadman.md](docs/deadman.md).
+
+`init.sh` starts with an ssh self-heal: it sets `/root` to 755, `/root/.ssh` to
+700, `authorized_keys` to 600 and chowns `/root/.ssh` to root, each step
+non-fatal. One host refused keys with sshd's "bad ownership or modes for file
+/root/.ssh/authorized_keys" without it.
+
 ## Downloads
 
 While a model is being fetched, `/editor` shows a progress bar per file —
@@ -98,6 +109,15 @@ Both are in `/editor` twice: the toolbar selects (**Connections/file**,
 while the **Settings** entries of the same name are written into `config.yaml`
 by **Save & Regenerate**. As with `DOWNLOADER`, the `/app/...` file wins over the
 env var when both are set.
+
+### HF_TOKEN
+
+`HF_TOKEN` (container env, or the **Settings** field in `/editor`, which wins)
+is never written to `config.yaml`. `cfginit` writes it to `/app/hf_token`
+(mode 600; `HF_TOKEN_FILE` overrides the path) and removes the file when no
+token is set; `serve.py` and the embeddings sidecar read that file and fall
+back to their own `HF_TOKEN` env. `/app/params.json`, which also holds the
+token, is written with mode 600.
 
 ### Download integrity
 
@@ -340,6 +360,7 @@ fields:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `rp_vision` | bool | the role-play model's llama-swap entry has a non-empty `MMPROJ_URL`, so `serve.py` starts it with `--mmproj`; `false` when there is no RP or the id is not in the config |
+| `llama_build` | string or null | `llama-server --version` as `b<build> (<commit>)`, e.g. `b12826 (8e23278c7)`; run with the binary's directory prepended to `LD_LIBRARY_PATH` (its `libllama-server-impl.so` sits next to it); `null` when the binary is missing, fails, or prints no build. `llama_build_state` is `pending`, `ok` or `unknown`. Info only |
 | `co_set` | string or null | the llama-swap matrix set that holds both the RP and the media model, whether or not this pass used it |
 | `gpu` | object or null | what the planner used: `{"name", "total_mb", "free_mb", "need_mb", "margin_mb"}`; `name` and `total_mb` come from one `nvidia-smi` query at RTR start (names joined with ` + `, totals summed), `free_mb` is the free VRAM read for this plan; any of these is `null` when unknown, and the whole field is `null` when nothing was read |
 | `timings.prefill_rp_s` | number or null | seconds to re-read `rp_prefill.messages` after the RP reload; `null` in coexist mode, when the RP was kept, or without `rp_prefill` |
