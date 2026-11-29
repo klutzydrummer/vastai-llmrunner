@@ -107,11 +107,21 @@ class Fill(unittest.TestCase):
         self.assertEqual(plan(32768,want=1,explicit=True)[:3],(1,32768,32768))
     def test_slots(self):
         ctx=budget()['ctx_budget']
-        self.assertEqual(plan(ctx)[:3],(2,TRAIN,2*TRAIN))           # PARALLEL=auto: AUTO_SLOTS_CAP=2 x trained
+        self.assertEqual(plan(ctx,'clamp')[:3],(2,TRAIN,2*TRAIN))  # clamp auto: AUTO_SLOTS_CAP=2 x trained
         n,per,total,_=plan(ctx,want=2)                              # PARALLEL=2, yarn: budget split
         self.assertEqual(n,2); self.assertEqual(per,ctx//2//256*256)
         self.assertEqual(plan(ctx,'clamp',want=1)[:3],(1,TRAIN,TRAIN))   # clamp: count honoured, no 8 slots
-        self.assertEqual(plan(ctx,slots_cap=0)[0],8)                # slot cap off: up to MAX_SLOTS
+        self.assertEqual(plan(ctx,'clamp',slots_cap=0)[0],8)       # clamp, slot cap off: up to MAX_SLOTS
+        self.assertEqual(plan(ctx,slots_cap=0)[:3],(1,ctx,ctx))     # yarn auto ignores the slot cap
+    def test_auto_fills_without_parallel(self):
+        # PARALLEL=auto (no explicit count) under yarn, the models.json default:
+        # one slot taking the whole fill (F1 option A)
+        ctx=budget()['ctx_budget']
+        n,per,total,note=plan(ctx)
+        self.assertEqual((n,per,total,note),(1,ctx,ctx,''))
+        self.assertGreater(total,1500000)
+        self.assertGreaterEqual(A6000-measured_used(total),1024)
+        self.assertEqual(NS['plan_slots'](ctx,TRAIN,'yarn')[4],1)   # slots_auto
     def test_oom_retry_halves_filled_ctx(self):
         ctx=budget()['ctx_budget']; s=NS['oom_shrink']
         self.assertEqual(s(ctx,1),(ctx//2//256*256,1))

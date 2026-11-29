@@ -848,8 +848,9 @@ if co not in CTX_OVERFLOW_MODES:
     if co: print(f'[serve] warn: unknown CTX_OVERFLOW={co!r}, using clamp',flush=True)
     co='clamp'
 # ── slots ─────────────────────────────────────────────────────────────────────
-# PARALLEL=auto (what cfginit writes) fills the budget with as many slots as
-# can each hold the full trained context. The editor's slot slider stores a
+# PARALLEL=auto (what cfginit writes) is one slot of the whole budget under
+# yarn; under clamp/linear/none it fills the budget with as many slots as can
+# each hold the full trained context. The editor's slot slider stores a
 # per-model count in /app/slots/<model id>, which wins over auto and over a
 # numeric PARALLEL. cfgedit.py mirrors plan_slots() in JS for the slider, so
 # keep the two in step.
@@ -863,8 +864,9 @@ MIN_SLOT_CTX=2048
 # grow with ctx. Run 3 then measured Gemma 12B at one slot loading fine up to
 # ctx 1,703,936, so the flat 131,072 cap is gone: AUTO_CTX_CAP is now only an
 # absolute ceiling against absurd values on huge VRAM or a tiny KV cost
-# (4,194,304, provisional). AUTO_SLOTS_CAP still bounds auto to that many
-# trained-length slots. An explicit CTX_SIZE lifts both; an explicit PARALLEL or
+# (4,194,304, provisional). Under CTX_OVERFLOW=yarn, auto is one slot taking
+# the whole filled budget (F1 option A); under clamp/linear/none AUTO_SLOTS_CAP
+# still bounds auto to that many trained-length slots. An explicit CTX_SIZE lifts both; an explicit PARALLEL or
 # the slot slider lifts the slot cap and gets the whole filled budget split
 # across its slots, which under clamp/linear/none (no extension past the trained
 # length) is bounded to slots x trained ctx so the count is honoured. 0 turns a
@@ -873,12 +875,13 @@ AUTO_CTX_CAP=_int_setting('AUTO_CTX_CAP',4194304,0,1<<30)
 AUTO_SLOTS_CAP=_int_setting('AUTO_SLOTS_CAP',2,0,64)
 def auto_budget_cap(budget,train,explicit_ctx,want,ctx_cap,slots_cap,mode='clamp'):
     """(budget, note): the KV budget bounded by the auto caps. Nothing changes
-    with an explicit CTX_SIZE; an explicit slot count keeps the ctx ceiling and,
-    unless mode is yarn, is bounded to want x trained ctx."""
+    with an explicit CTX_SIZE. The slot cap only applies to auto outside yarn
+    (yarn auto is one slot of the whole budget); an explicit slot count keeps
+    the ctx ceiling and, unless mode is yarn, is bounded to want x trained ctx."""
     if explicit_ctx: return budget,''
     cap=budget;why=[]
     if ctx_cap>0 and ctx_cap<cap: cap=ctx_cap;why=[f'AUTO_CTX_CAP={ctx_cap}']
-    if not want and slots_cap>0 and train>0 and slots_cap*train<cap:
+    if not want and mode!='yarn' and slots_cap>0 and train>0 and slots_cap*train<cap:
         cap=slots_cap*train;why=[f'AUTO_SLOTS_CAP={slots_cap} x trained {train}']
     if want and mode!='yarn' and train>0 and want*train<cap:
         cap=want*train;why=[f'{want} slots x trained {train}, {mode} cannot extend']
@@ -890,9 +893,10 @@ def plan_slots(budget,train,mode,want=0):
     than auto would push each slot past the trained length, which only yarn
     can do: llama-server caps a slot at the model's n_ctx_train and only
     raises that for YaRN scaling, so linear and none are planned like clamp.
-    Those allow auto and up; yarn allows down to 1."""
+    Those allow auto and up; yarn allows down to 1, and its auto is 1 slot
+    taking the whole budget (F1 option A, 2026-11-28)."""
     smax=max(1,min(MAX_SLOTS,budget//MIN_SLOT_CTX))
-    sauto=max(1,min(smax,budget//train)) if train>0 else 1
+    sauto=1 if mode=='yarn' else max(1,min(smax,budget//train)) if train>0 else 1
     capped=mode!='yarn' and train>0
     smin=sauto if capped else 1
     n=max(smin,min(smax,want)) if want>0 else sauto

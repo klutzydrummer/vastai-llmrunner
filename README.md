@@ -218,18 +218,21 @@ Run 3), else from the GGUF's KV geometry. The GGUF maths undercounts Gemma 4 12B
 by about 2.4x, so an uncalibrated model may plan too much context and rely on
 the out-of-memory retry below. A measured value only applies at the cache type
 it was measured with (`q8_0`). On an A6000 (49,140 MiB) Gemma 12B fills to
-about 1,636,864 tokens at one slot; Run 3 loaded it up to 1,703,936.
+about 1,636,864 tokens at one slot, also with the default `PARALLEL=auto`;
+Run 3 loaded it up to 1,703,936.
 
-The context then splits into parallel slots. By default (`PARALLEL=auto`) it
-uses as many slots as can each hold the model's full trained context — e.g.
-~600k tokens of budget on a 262k model gives 2 slots × 262,144 — and 1 slot when
-even one full-length slot doesn't fit. At most 8 slots (`MAX_SLOTS` env var),
+The context then splits into parallel slots. With `CTX_OVERFLOW=yarn` (the
+`models.json` default), `PARALLEL=auto` is one slot that takes the whole
+context. With `clamp`, `linear` or `none` it uses as many slots as can each hold
+the model's full trained context — e.g. ~600k tokens of budget on a 262k model
+gives 2 slots × 262,144 — and 1 slot when even one full-length slot doesn't
+fit. At most 8 slots (`MAX_SLOTS` env var),
 and never under 2048 tokens each.
 
 | env var | default | effect |
 |---|---|---|
 | `AUTO_CTX_CAP` | `4194304` | ceiling on the auto total context (all slots); `0` = none. The old flat 131,072 cap is gone |
-| `AUTO_SLOTS_CAP` | `2` | auto slots at most this (as this many trained-length slots); `0` = no cap |
+| `AUTO_SLOTS_CAP` | `2` | auto slots at most this (as this many trained-length slots), outside yarn only; `0` = no cap |
 | `PARALLEL` | `auto` | a number fixes the slot count; set in the container env it applies to every chat model that does not set its own |
 | `OOM_RETRY` | `1` | `0` turns the out-of-memory retry below off |
 
@@ -238,10 +241,9 @@ a model's own) or the slot slider lifts the slot cap and splits the whole
 filled context across its slots: `PARALLEL=1` gives one slot of everything,
 `PARALLEL=2` two slots of half each. With `CTX_OVERFLOW=yarn` a slot may then
 run far past the trained length; with `clamp`, `linear` or `none` the total is
-bounded to slots × the trained context, so the slot count is kept. With
-`PARALLEL=auto`, `AUTO_SLOTS_CAP=2` still stops the plan at 2 trained-length
-slots (262,144 for Gemma 12B), so filling the GPU needs an explicit slot count
-or `AUTO_SLOTS_CAP=0`. Media models keep their fixed context and one slot. In
+bounded to slots × the trained context, so the slot count is kept. The VRAM
+cost of more than one slot at a filled context has not been measured (Run 3
+swept one slot only). Media models keep their fixed context and one slot. In
 `models.json` the knobs are `parallel`, `auto_ctx_cap`, `auto_slots_cap` (per
 model or in `defaults`) and `kv_mib_per_1k` (per model only).
 

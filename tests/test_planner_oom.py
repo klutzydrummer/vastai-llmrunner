@@ -31,21 +31,22 @@ class DefaultCap(unittest.TestCase):
     # Run 2b [M], A6000 49140 MiB, CTX_OVERFLOW=yarn on the box: Gemma 12B auto
     # 8 x 419,584 = 3,356,672; Pantheon+MTP auto 4 x 291,072 = 1,164,288.
     GEMMA=(3356672,131072); PANTHEON=(1164288,262144)
-    def test_before_numbers_reproduce_without_cap(self):
-        self.assertEqual(auto_plan(*self.GEMMA,'yarn',ctx_cap=0,slots_cap=0),(8,419584,3356672))
-        self.assertEqual(auto_plan(*self.PANTHEON,'yarn',ctx_cap=0,slots_cap=0),(4,291072,1164288))
+    def test_before_numbers_no_longer_split(self):
+        # Run 2b's auto split these into 8 x 419,584 and 4 x 291,072; yarn auto
+        # is now one slot of the whole budget (F1 option A), clamp still fills
+        # trained-length slots when the caps are off
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn',ctx_cap=0,slots_cap=0),(1,3356672,3356672))
+        self.assertEqual(auto_plan(*self.PANTHEON,'yarn',ctx_cap=0,slots_cap=0),(1,1164288,1164288))
+        self.assertEqual(auto_plan(*self.GEMMA,'clamp',ctx_cap=0,slots_cap=0),(8,131072,1048576))
     def test_gemma_capped(self):
         # the flat 131,072 cap is gone (Run 3); PARALLEL=auto still stops at
         # AUTO_SLOTS_CAP=2 trained-length slots
-        for mode in ('yarn','clamp'):
-            n,per,ctx=auto_plan(*self.GEMMA,mode)
-            self.assertEqual((n,per,ctx),(2,131072,262144),mode)
-            self.assertLess(ctx,3356672)
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn'),(1,3356672,3356672))   # yarn: no slot cap
+        n,per,ctx=auto_plan(*self.GEMMA,'clamp')
+        self.assertEqual((n,per,ctx),(2,131072,262144)); self.assertLess(ctx,3356672)
     def test_pantheon_mtp_capped(self):
-        for mode in ('yarn','clamp'):
-            n,per,ctx=auto_plan(*self.PANTHEON,mode)
-            self.assertEqual((n,per,ctx),(2,262144,524288),mode)
-            self.assertLess(ctx,1164288)
+        self.assertEqual(auto_plan(*self.PANTHEON,'yarn'),(1,1164288,1164288))
+        self.assertEqual(auto_plan(*self.PANTHEON,'clamp'),(2,262144,524288))
     def test_old_flat_cap_still_settable(self):
         self.assertEqual(auto_plan(*self.GEMMA,'yarn',ctx_cap=131072),(1,131072,131072))
     def test_slots_cap_on_short_trained_models(self):
@@ -58,7 +59,8 @@ class DefaultCap(unittest.TestCase):
         self.assertEqual(auto_plan(65536,131072),(1,65536,65536))
     def test_explicit_ctx_size_wins(self):
         self.assertEqual(cap(3356672,131072,True,0,131072,2),(3356672,''))
-        self.assertEqual(auto_plan(*self.GEMMA,'yarn',explicit_ctx=True),(8,419584,3356672))
+        self.assertEqual(auto_plan(*self.GEMMA,'yarn',explicit_ctx=True),(1,3356672,3356672))
+        self.assertEqual(auto_plan(*self.GEMMA,'clamp',explicit_ctx=True),(8,131072,1048576))
     def test_explicit_parallel_wins_over_slot_cap(self):
         # PARALLEL=4 (or the slider): 4 slots honoured inside the ctx cap
         # clamp: the count is honoured, bounded to 4 x trained (no forced 8 slots)

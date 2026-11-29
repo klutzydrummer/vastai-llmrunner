@@ -762,7 +762,7 @@ function copyCtx(){{
 // Mirrors plan_slots() in serve.py — keep the two in step.
 function planSlots(p,want){{
   var b=p.ctx_budget,t=p.n_ctx_train||0,mx=Math.max(1,Math.min(p.max_slots||8,Math.floor(b/(p.min_slot_ctx||2048))));
-  var auto=t>0?Math.max(1,Math.min(mx,Math.floor(b/t))):1,capped=p.mode!='yarn'&&t>0,mn=capped?auto:1;
+  var auto=p.mode=='yarn'?1:t>0?Math.max(1,Math.min(mx,Math.floor(b/t))):1,capped=p.mode!='yarn'&&t>0,mn=capped?auto:1;
   var n=want>0?Math.max(mn,Math.min(mx,want)):auto;
   var per=Math.floor(Math.floor(b/n)/256)*256||Math.floor(b/n);
   if(capped)per=Math.min(per,t);

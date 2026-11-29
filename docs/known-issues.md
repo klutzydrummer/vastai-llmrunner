@@ -135,8 +135,11 @@ Measured on Run 2b (2026-11-28, one RTX A6000 48 GB, 49,140 MiB, repo at
   Models without a measurement use the GGUF KV maths, which undercounts Gemma
   12B by about 2.4x (8.5 vs 20.5 MiB per 1k), so Pantheon and Artemis may plan
   too much and lean on the OOM retry. `AUTO_CTX_CAP` is now a 4,194,304
-  ceiling. With `PARALLEL=auto`, `AUTO_SLOTS_CAP=2` still limits the plan to 2
-  trained-length slots, so only an explicit slot count fills the GPU.
+  ceiling. Under yarn (the default), `PARALLEL=auto` is now one slot taking the
+  whole fill, so the default path fills the GPU; `AUTO_SLOTS_CAP` only applies
+  outside yarn. More than one slot at a filled context (an explicit `PARALLEL=2`
+  or the slider) splits the budget, and its VRAM cost is unmeasured [U]: Run 3
+  swept one slot only.
 - Context past the trained length. With a filled GPU and `CTX_OVERFLOW=yarn` a
   slot can run far past `n_ctx_train` (Gemma 12B: 1.6M on a 131,072-trained
   model, a YaRN factor of about 12.5). Run 3 measured the speed there (91-108
