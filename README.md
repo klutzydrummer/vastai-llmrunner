@@ -488,13 +488,13 @@ scripts on every boot (and **Update Scripts** refreshes it). It is used only whe
 the container env var `MODELS=id1,id2` is set; ids are the GGUF file stem, or a
 name from `presets`. `DEFAULT_MODEL` works as before; the top-level `default` field is the fallback (see below).
 
-Shipped Gemma 4 31B finetunes (all Q8_0 with mmproj and the unsloth 31B MTP draft;
-ids are the file stems): `Glistening-Gem-31B-v2.2.Q8_0` (32.64 GB, own mmproj),
-`Lunar-Huntress-0.2.Q8_0` (32.64 GB) and `Gemma-4-Dark-Orthia-31B.Q8_0` (34.13 GB);
+Shipped Gemma 4 31B finetunes (all Q6_K with mmproj and the unsloth 31B MTP draft;
+ids are the file stems): `Glistening-Gem-31B-v2.2.Q6_K` (25.20 GB, own mmproj),
+`Lunar-Huntress-0.2.Q6_K` (25.20 GB) and `Gemma-4-Dark-Orthia-31B.Q6_K` (26.36 GB);
 the last two use the unsloth base 31B mmproj, whose match to the finetune is
 unverified. MTP acceptance with these finetunes is unmeasured. Weights + mmproj +
 draft must leave room for context on a 48 GB A6000 (ctx auto-fills the VRAM left).
-All three are in the `all` preset. `models.json` sets `"default": "Lunar-Huntress-0.2.Q8_0"`,
+All three are in the `all` preset. `models.json` sets `"default": "Lunar-Huntress-0.2.Q6_K"`,
 so Lunar Huntress 0.2 is the boot model with no env change.
 
 **Precedence for the boot (default) model.** A model saved through the config editor

@@ -164,7 +164,7 @@ class RegistryDefault(Base):
         self.assertTrue(self.errs(self.withdef('nope'))); self.assertTrue(self.errs(self.withdef(5)))
     def test_shipped_registry_valid(self):
         reg=json.load(open(os.path.join(ROOT,'models.json')))
-        self.assertEqual(reg['default'],'Lunar-Huntress-0.2.Q8_0'); self.assertEqual(self.errs(reg,['all']),[])
+        self.assertEqual(reg['default'],'Lunar-Huntress-0.2.Q6_K'); self.assertEqual(self.errs(reg,['all']),[])
     def test_used_when_active_and_unset(self):
         self.boot(self.withdef(A)); self.assertEqual(open(self.rdf).read(),A)
         self.assertEqual(self.guard.get_default_model(),A)

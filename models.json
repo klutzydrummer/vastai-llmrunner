@@ -1,6 +1,6 @@
 {
   "note": "Model registry. Select with MODELS=id1,id2 (ids or preset names); DEFAULT_MODEL picks the boot model, else the top-level \"default\" here (must be in the active list). Ids are the GGUF file stem. No secrets here: HF_TOKEN stays in the container env.",
-  "default": "Lunar-Huntress-0.2.Q8_0",
+  "default": "Lunar-Huntress-0.2.Q6_K",
   "defaults": {
     "cache_type": "q8_0",
     "gpu_layers": 99,
@@ -13,9 +13,9 @@
       "Gryphe_Pantheon-Reasoning-26B-A4B-1.1-V2-Q8_0",
       "gemma-4-12B-it-heretic-Q8_0",
       "TheDrummer_Artemis-31B-v1.2-Q8_0",
-      "Glistening-Gem-31B-v2.2.Q8_0",
-      "Lunar-Huntress-0.2.Q8_0",
-      "Gemma-4-Dark-Orthia-31B.Q8_0"
+      "Glistening-Gem-31B-v2.2.Q6_K",
+      "Lunar-Huntress-0.2.Q6_K",
+      "Gemma-4-Dark-Orthia-31B.Q6_K"
     ]
   },
   "models": {
@@ -38,23 +38,23 @@
       "draft": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/MTP/mtp-gemma-4-31B-it-Q8_0.gguf",
       "note": "2026-11-25. bartowski Q8_0 (32.6 GB) of Gemma-4-31B finetune with its own fine-tuned mmproj; draft is the base unsloth 31B MTP (acceptance with the finetune unmeasured)."
     },
-    "Glistening-Gem-31B-v2.2.Q8_0": {
-      "url": "https://huggingface.co/mradermacher/Glistening-Gem-31B-v2.2-GGUF/resolve/main/Glistening-Gem-31B-v2.2.Q8_0.gguf",
+    "Glistening-Gem-31B-v2.2.Q6_K": {
+      "url": "https://huggingface.co/mradermacher/Glistening-Gem-31B-v2.2-GGUF/resolve/main/Glistening-Gem-31B-v2.2.Q6_K.gguf",
       "mmproj": "https://huggingface.co/mradermacher/Glistening-Gem-31B-v2.2-GGUF/resolve/main/Glistening-Gem-31B-v2.2.mmproj-f16.gguf",
       "draft": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/MTP/mtp-gemma-4-31B-it-Q8_0.gguf",
-      "note": "2026-12-05. mradermacher Q8_0 (32.64 GB) of Glistening Gem 31B v2.2, a Gemma 4 31B merge/finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. mmproj (1.20 GB, f16) is the finetune's own, made by mradermacher from this merge. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. HTTP status of the URLs not checked (no network when written)."
+      "note": "2026-12-05. mradermacher Q6_K (25.20 GB) of Glistening Gem 31B v2.2, a Gemma 4 31B merge/finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. mmproj (1.20 GB, f16) is the finetune's own, made by mradermacher from this merge. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. Q6_K chosen by user request (more VRAM left for context); file sizes and sha256 verified via HF HEAD 2026-12-05."
     },
-    "Lunar-Huntress-0.2.Q8_0": {
-      "url": "https://huggingface.co/mradermacher/Lunar-Huntress-0.2-GGUF/resolve/main/Lunar-Huntress-0.2.Q8_0.gguf",
+    "Lunar-Huntress-0.2.Q6_K": {
+      "url": "https://huggingface.co/mradermacher/Lunar-Huntress-0.2-GGUF/resolve/main/Lunar-Huntress-0.2.Q6_K.gguf",
       "mmproj": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/mmproj-BF16.gguf",
       "draft": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/MTP/mtp-gemma-4-31B-it-Q8_0.gguf",
-      "note": "2026-12-05. mradermacher Q8_0 (32.64 GB) of Lunar Huntress 0.2, a Gemma 4 31B merge/finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. Recommended DEFAULT_MODEL. No repo ships an mmproj for this merge, so mmproj is the unsloth base Gemma 4 31B mmproj (BF16); that its vision tower matches the merge is UNVERIFIED. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. HTTP status of the URLs not checked (no network when written)."
+      "note": "2026-12-05. mradermacher Q6_K (25.20 GB) of Lunar Huntress 0.2, a Gemma 4 31B merge/finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. Recommended DEFAULT_MODEL. No repo ships an mmproj for this merge, so mmproj is the unsloth base Gemma 4 31B mmproj (BF16); that its vision tower matches the merge is UNVERIFIED. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. Q6_K chosen by user request (more VRAM left for context); file sizes and sha256 verified via HF HEAD 2026-12-05."
     },
-    "Gemma-4-Dark-Orthia-31B.Q8_0": {
-      "url": "https://huggingface.co/mradermacher/Gemma-4-Dark-Orthia-31B-GGUF/resolve/main/Gemma-4-Dark-Orthia-31B.Q8_0.gguf",
+    "Gemma-4-Dark-Orthia-31B.Q6_K": {
+      "url": "https://huggingface.co/mradermacher/Gemma-4-Dark-Orthia-31B-GGUF/resolve/main/Gemma-4-Dark-Orthia-31B.Q6_K.gguf",
       "mmproj": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/mmproj-BF16.gguf",
       "draft": "https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/main/MTP/mtp-gemma-4-31B-it-Q8_0.gguf",
-      "note": "2026-12-05. mradermacher Q8_0 (34.13 GB) of Gemma 4 Dark Orthia 31B, a Gemma 4 31B finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. mmproj is the unsloth base Gemma 4 31B mmproj (BF16); that its vision tower matches the finetune is UNVERIFIED. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. HTTP status of the URLs not checked (no network when written)."
+      "note": "2026-12-05. mradermacher Q6_K (26.36 GB) of Gemma 4 Dark Orthia 31B, a Gemma 4 31B finetune; community pick from the r/SillyTavernAI Best Models/API megathreads, Nov 8-29 2026. mmproj is the unsloth base Gemma 4 31B mmproj (BF16); that its vision tower matches the finetune is UNVERIFIED. MTP draft is the unsloth base 31B MTP; acceptance with this finetune is unmeasured. Q6_K chosen by user request (more VRAM left for context); file sizes and sha256 verified via HF HEAD 2026-12-05."
     },
     "Qwen3-Omni-30B-A3B-Instruct-Q8_0": {
       "url": "https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf",
