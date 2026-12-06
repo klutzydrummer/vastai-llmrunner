@@ -12,7 +12,7 @@ SRC=open(os.path.join(ROOT,'serve.py')).read()
 NS={'math':math,'os':os,'OOM_MIN_CTX':8192}
 for n in ast.parse(SRC).body:
     if isinstance(n,ast.FunctionDef) and n.name in ('kv_layout','kv_ctx_budget','draft_compute_bytes','co_ctx_ok',
-                                                    'auto_budget_cap','plan_slots','oom_shrink'):
+                                                    'auto_budget_cap','plan_slots','oom_shrink','tensor_split'):
         exec(compile(ast.Module([n],[]),'serve.py','exec'),NS)
 NS.update(MAX_SLOTS=8,MIN_SLOT_CTX=2048,CO_MIN_RP_CTX=16384)
 a=SRC.index('ndev=max(len(vrams),1);rem=');b=SRC.index('\n',SRC.index('ctx_budget=int(os.environ.get'))
@@ -140,4 +140,47 @@ class Fill(unittest.TestCase):
         ctx=budget()['ctx_budget']; s=NS['oom_shrink']
         self.assertEqual(s(ctx,1),(ctx//2//256*256,1))
 
+G31_META={'gemma4.attention.head_count_kv':8,'gemma4.attention.key_length':128,'gemma4.attention.value_length':128}
+def multi31b(vrams,mm=1200,draft=500,env=None):
+    """Planner block on a fake multi-GPU box with a 31B-like model: 60 layers, 32
+    heads, ffn 21504, Q6_K ~25.2 GB (geometry from the task brief, not a real
+    GGUF header: kv_layout falls to the flat/uniform maths), no kv_mib_per_1k."""
+    ns=dict(NS,vrams=vrams,tv=sum(vrams),wm=25200*1e6/MIB*1.05,pm2=mm*1.02,pdraft=draft*1.05,pembed=0.0,pco=0.0,cf=0.12,
+            nh=32,ffn=21504,mmp='',meta=G31_META,arch='gemma4',nl=60,nkv=60,nk=8,hd=128,eb=1.0625,ct='q8_0',ctv='q8_0')
+    e={'KV_MIB_PER_1K':'','CTX_SIZE':'0','UBATCH_SIZE':'0','SWA_FULL':'0'};e.update(env or {})
+    out=io.StringIO()
+    with mock.patch.dict(os.environ,e),contextlib.redirect_stdout(out): exec(BLOCK,ns)
+    ns['log']=out.getvalue();return ns
+
+class MultiGpu(unittest.TestCase):
+    V=[11264]*4
+    def test_31b_four_cards_ctx_small_and_fits_each_card(self):
+        ns=multi31b(self.V); ctx=ns['ctx_budget']
+        print(f'\n31B on 4x11264: planned ctx={ctx}')
+        self.assertLessEqual(ctx,400000); self.assertGreater(ctx,0)
+        self.assertIn('uncalibrated safety factor',ns['log'])
+        # per-card estimate: even weight share + KV (planner's own undercounting maths x2.4) + compute + CUDA ctx
+        fixed=ns['wm']+ns['pm2']+ns['pdraft']+ns['compute_total']/MIB
+        kv_mib=ns['kv_bytes']/MIB/NS_FACTOR
+        per_card=(fixed+kv_mib)/4+512
+        self.assertLessEqual(per_card,self.V[0]*0.97-0)
+    def test_single_card_unchanged(self):
+        ns=multi31b([49140]); self.assertNotIn('uncalibrated',ns['log'])
+        self.assertEqual(ns['kv_bytes'],ns['fill_kv_mb'](49140,ns['wm']+ns['pm2']+ns['pdraft']+ns['compute_total']/MIB,0)*MIB)
+        self.assertEqual(ns['kv_bytes_uncal'],ns['kv_bytes'])
+    def test_multi_fill_formula(self):
+        f=multi31b(self.V)['fill_kv_mb_multi']
+        self.assertEqual(f(self.V,1000,0),4*(11264-1024)-4*512-1000)
+        self.assertEqual(f([100000],0,0),100000*0.97-512)
+        self.assertEqual(f([8192]*2,0,0),2*(8192-1024)-2*512)
+        self.assertEqual(f(self.V,10**6,0),0.0)
+    def test_split_gpu0_reduced_with_mmproj_or_draft(self):
+        ts=NS['tensor_split']
+        s=ts(self.V,1200*1.02+500*1.05+300)
+        self.assertLess(s[0],0.25); self.assertAlmostEqual(sum(s),1.0)
+        self.assertEqual(ts(self.V,0),[v/sum(self.V) for v in self.V])
+        self.assertEqual(ts([24576,12288],0),[24576/36864,12288/36864])
+        self.assertGreater(ts([100,100],10**6)[0],0)               # clamped, stays positive
+
+NS_FACTOR=2.4
 if __name__=='__main__': unittest.main()

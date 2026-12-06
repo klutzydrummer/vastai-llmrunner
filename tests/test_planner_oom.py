@@ -159,6 +159,8 @@ class OomRetry(unittest.TestCase):
         last=status[-1]
         self.assertEqual((last['status'],last['oom_retries'],last['ctx'],last['par']),('error',2,32768,1))
         self.assertIn('after 3 attempt(s)',last['error'])
+        self.assertIn('planned ctx=131072 par=2, last tried ctx=32768 par=1',last['error'])
+        self.assertIn('ran out of VRAM',last['error']); self.assertIn('OOM_MAX_ATTEMPTS=3',last['error'])
     def test_filled_ctx_retried_at_half(self):
         res,status,state,log=self.run_sup(oom_above=1000000,ctx=1636864,par=1)
         self.assertEqual(res['health'],200)
