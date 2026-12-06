@@ -1,5 +1,6 @@
 {
-  "note": "Model registry. Select with MODELS=id1,id2 (ids or preset names); DEFAULT_MODEL picks the boot model. Ids are the GGUF file stem. No secrets here: HF_TOKEN stays in the container env.",
+  "note": "Model registry. Select with MODELS=id1,id2 (ids or preset names); DEFAULT_MODEL picks the boot model, else the top-level \"default\" here (must be in the active list). Ids are the GGUF file stem. No secrets here: HF_TOKEN stays in the container env.",
+  "default": "Lunar-Huntress-0.2.Q8_0",
   "defaults": {
     "cache_type": "q8_0",
     "gpu_layers": 99,

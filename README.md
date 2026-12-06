@@ -486,7 +486,7 @@ confirmation first.
 `models.json` at the repo root lists known models. `init.sh` fetches it with the
 scripts on every boot (and **Update Scripts** refreshes it). It is used only when
 the container env var `MODELS=id1,id2` is set; ids are the GGUF file stem, or a
-name from `presets`. `DEFAULT_MODEL` works as before.
+name from `presets`. `DEFAULT_MODEL` works as before; the top-level `default` field is the fallback (see below).
 
 Shipped Gemma 4 31B finetunes (all Q8_0 with mmproj and the unsloth 31B MTP draft;
 ids are the file stems): `Glistening-Gem-31B-v2.2.Q8_0` (32.64 GB, own mmproj),
@@ -494,9 +494,15 @@ ids are the file stems): `Glistening-Gem-31B-v2.2.Q8_0` (32.64 GB, own mmproj),
 the last two use the unsloth base 31B mmproj, whose match to the finetune is
 unverified. MTP acceptance with these finetunes is unmeasured. Weights + mmproj +
 draft must leave room for context on a 48 GB A6000 (ctx auto-fills the VRAM left).
-All three are in the `all` preset. The default model is not set in `models.json`
-(it has no such field); set the container env `DEFAULT_MODEL=Lunar-Huntress-0.2.Q8_0`
-to make Lunar Huntress 0.2 the boot model.
+All three are in the `all` preset. `models.json` sets `"default": "Lunar-Huntress-0.2.Q8_0"`,
+so Lunar Huntress 0.2 is the boot model with no env change.
+
+**Precedence for the boot (default) model.** A model saved through the config editor
+(`/app/default_model`) > the `DEFAULT_MODEL` env > the registry's top-level `default`.
+The registry default is used only when `MODELS` is active and the registry valid; if it is
+not in the active list it is logged and ignored. `cfginit` writes it to
+`/app/registry_default` each boot (removed when none), so an editor choice is never
+overwritten. `guard.py` (unnamed requests) and `init.sh` (preload) read the same order.
 
 **Precedence for the model list.** `MODELS` set and registry valid: `models.json`
 > `/app/params.json` > `MODEL_URL*` env. `MODELS` unset: unchanged (params.json >

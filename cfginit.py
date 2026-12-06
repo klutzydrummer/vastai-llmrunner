@@ -118,7 +118,7 @@ def validate_registry(reg, selected=None):
     if not isinstance(reg, dict): return ["top level must be an object"]
     for k in reg:
         if _secretish(k): errs.append(f"secret-like top-level field {k!r} not allowed")
-        elif k not in ("models", "defaults", "presets", "note", "images"): errs.append(f"unknown top-level key {k!r}")
+        elif k not in ("models", "defaults", "presets", "note", "images", "default"): errs.append(f"unknown top-level key {k!r}")
     models = reg.get("models")
     if not isinstance(models, dict) or not models: return errs + ["'models' must be a non-empty object"]
     knobs = set(KNOBS) | {"cache_type"}
@@ -145,6 +145,8 @@ def validate_registry(reg, selected=None):
         for n, ids in pr.items():
             if not isinstance(ids, list) or not all(i in models for i in ids):
                 errs.append(f"presets.{n}: must be a list of known model ids")
+    if "default" in reg and not (isinstance(reg["default"], str) and reg["default"] in models):
+        errs.append("default: must be a model id in 'models'")
     for sel in selected or []:
         if sel not in models and sel not in (pr if isinstance(pr, dict) else {}):
             errs.append(f"MODELS: unknown id or preset {sel!r}")
@@ -158,11 +160,37 @@ def registry_selection():
 def registry_active():
     return bool(registry_selection())
 
-def _registry_rows(reg, selected):
+def _active_ids(reg, selected):
     ids = []
     for s in selected:
         for i in (reg.get("presets", {}).get(s) or [s]):
             if i not in ids: ids.append(i)
+    return ids
+
+REGISTRY_DEFAULT_FILE = "/app/registry_default"
+_registry_default = None   # set by load_registry: the registry "default" when active, else None
+
+def registry_default(reg, selected):
+    """The registry's boot model, or None. Logs and ignores one that is not in the active list."""
+    d = reg.get("default")
+    if not d: return None
+    if d not in _active_ids(reg, selected):
+        print(f"[init] registry default {d!r} is not in the active MODELS list; ignoring it", flush=True)
+        return None
+    return d
+
+def write_registry_default():
+    """Persist the registry default (or remove a stale one) for guard.py / init.sh.
+    Separate from /app/default_model so a cfgedit edit is never clobbered; consumers
+    rank it below that file and below the DEFAULT_MODEL env."""
+    try:
+        if _registry_default: open(REGISTRY_DEFAULT_FILE, "w").write(_registry_default)
+        elif os.path.exists(REGISTRY_DEFAULT_FILE): os.remove(REGISTRY_DEFAULT_FILE)
+    except OSError as e:
+        print(f"[init] warn: could not update {REGISTRY_DEFAULT_FILE} ({e})", flush=True)
+
+def _registry_rows(reg, selected):
+    ids = _active_ids(reg, selected)
     d = reg.get("defaults", {})
     rows = []
     for i in ids:
@@ -198,6 +226,8 @@ def load_registry():
     """Rows from models.json for the models named in MODELS, or None when MODELS
     is unset or no valid registry (fresh copy, then last-good copy) exists. Never
     raises: a bad registry must not stop llama-swap from starting."""
+    global _registry_default
+    _registry_default = None
     sel = registry_selection()
     if not sel: return None
     for path, label in ((REGISTRY_FILE, "registry"), (REGISTRY_GOOD, "last-good registry")):
@@ -219,6 +249,7 @@ def load_registry():
                 print(f"[init] warn: could not save last-good registry ({e})", flush=True)
         else:
             print(f"[init] WARNING: using {label}; the fresh models.json was missing or invalid", flush=True)
+        _registry_default = registry_default(reg, sel)
         return _registry_rows(reg, sel)
     print("[init] ERROR: MODELS is set but no valid registry; falling back to params.json/env models", flush=True)
     return None
@@ -679,6 +710,7 @@ def main():
     write_secrets(params)
     write_config(cfg)
     migrate_default_model(cfg)
+    write_registry_default()
     print(f"[init] wrote /app/config.yaml with {found} model(s)", flush=True)
 
 if __name__ == "__main__":

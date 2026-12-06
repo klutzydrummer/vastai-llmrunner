@@ -9,6 +9,7 @@ INFO_PATHS={'/v1/internal/model/info','/props','/slots'}
 STATUS='/tmp/serve_status.json'
 DEFAULT_MODEL=os.environ.get('DEFAULT_MODEL','')
 DEFAULT_MODEL_FILE='/app/default_model'
+REGISTRY_DEFAULT_FILE='/app/registry_default'   # written by cfginit from models.json "default"
 MODELS_PATH='/v1/models'
 # When on, /v1/models advertises only the model that is actually active
 # (running, else the configured default) instead of every entry in config.yaml.
@@ -56,7 +57,9 @@ def get_default_model():
         v=open(DEFAULT_MODEL_FILE).read().strip()
         if v: return v
     except: pass
-    return DEFAULT_MODEL
+    if DEFAULT_MODEL: return DEFAULT_MODEL
+    try: return open(REGISTRY_DEFAULT_FILE).read().strip()
+    except: return ''
 
 def expose_active_only():
     try:

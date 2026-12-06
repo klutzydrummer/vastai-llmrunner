@@ -145,6 +145,47 @@ class Precedence(Base):
         with mock.patch.dict(os.environ,{'MODELS':''}):
             self.assertEqual(cfginit.load_params(with_source=True)[1],'env')
 
+class RegistryDefault(Base):
+    """Top-level "default": validated, written to REGISTRY_DEFAULT_FILE, ranked below the
+    /app/default_model edit and the DEFAULT_MODEL env (guard.get_default_model)."""
+    def setUp(self):
+        super().setUp()
+        self.rdf=os.path.join(self.d,'registry_default'); self.dmf=os.path.join(self.d,'default_model')
+        p=mock.patch.object(cfginit,'REGISTRY_DEFAULT_FILE',self.rdf); p.start(); self.addCleanup(p.stop)
+        import guard
+        self.guard=guard
+        for k,v in (('REGISTRY_DEFAULT_FILE',self.rdf),('DEFAULT_MODEL_FILE',self.dmf),('DEFAULT_MODEL','')):
+            p=mock.patch.object(guard,k,v); p.start(); self.addCleanup(p.stop)
+    def boot(self,reg):
+        self.write(reg); cfginit.load_params(); cfginit.write_registry_default()
+    def withdef(self,d): return self.mut(lambda r:r.update(default=d))
+    def test_validates(self):
+        self.assertEqual(self.errs(self.withdef(B),[A]),[])
+        self.assertTrue(self.errs(self.withdef('nope'))); self.assertTrue(self.errs(self.withdef(5)))
+    def test_shipped_registry_valid(self):
+        reg=json.load(open(os.path.join(ROOT,'models.json')))
+        self.assertEqual(reg['default'],'Lunar-Huntress-0.2.Q8_0'); self.assertEqual(self.errs(reg,['all']),[])
+    def test_used_when_active_and_unset(self):
+        self.boot(self.withdef(A)); self.assertEqual(open(self.rdf).read(),A)
+        self.assertEqual(self.guard.get_default_model(),A)
+    def test_env_wins(self):
+        self.boot(self.withdef(A)); self.guard.DEFAULT_MODEL=B
+        self.assertEqual(self.guard.get_default_model(),B)
+    def test_edited_file_wins_and_not_clobbered(self):
+        open(self.dmf,'w').write(B); self.boot(self.withdef(A))
+        self.assertEqual(open(self.dmf).read(),B); self.assertEqual(self.guard.get_default_model(),B)
+    def test_not_in_active_list_ignored_with_log(self):
+        reg=self.withdef(B)   # B is valid but MODELS=A only
+        with mock.patch('builtins.print') as pr: self.boot(reg)
+        self.assertFalse(os.path.exists(self.rdf)); self.assertEqual(self.guard.get_default_model(),'')
+        self.assertTrue(any('ignoring' in str(c) for c in pr.call_args_list))
+    def test_invalid_default_does_not_crash(self):
+        self.boot(self.withdef('nope')); self.assertFalse(os.path.exists(self.rdf))
+    def test_models_unset_unchanged(self):
+        open(self.rdf,'w').write('stale')
+        with mock.patch.dict(os.environ,{'MODELS':''}): self.boot(self.withdef(A))
+        self.assertFalse(os.path.exists(self.rdf)); self.assertEqual(self.guard.get_default_model(),'')
+
 class Repo(unittest.TestCase):
     def test_repo_models_json_validates(self):
         reg=json.load(open(os.path.join(ROOT,'models.json')))

@@ -374,7 +374,13 @@ wait_healthy(){
 
 # ── model preload ─────────────────────────────────────────────────────────────
 preload_model(){
-    [ -z "${DEFAULT_MODEL:-}" ] && return 0
+    # same order as guard.py: /app/default_model edit > DEFAULT_MODEL env > registry default
+    local dm
+    dm=$(cat /app/default_model 2>/dev/null || true)
+    [ -z "$dm" ] && dm="${DEFAULT_MODEL:-}"
+    [ -z "$dm" ] && dm=$(cat /app/registry_default 2>/dev/null || true)
+    [ -z "$dm" ] && return 0
+    local DEFAULT_MODEL="$dm"
     LOG "preloading $DEFAULT_MODEL (background)"
     {
         sleep 15
