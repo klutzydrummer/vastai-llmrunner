@@ -758,6 +758,12 @@ def batch_cap(ctx,ub):
     llama.cpp splits a batch into ubatches, so a batch of ctx tokens buys no speed
     (RUN-1 passed 1,238,016) and only inflates per-batch buffers."""
     return min(ctx,max(ub,BATCH_CAP))
+def tensor_split(vrams,extra0_mb):
+    """--tensor-split fractions: proportional to VRAM, but GPU 0 also holds the
+    mmproj and the draft model (extra0_mb: weights + compute), so its share is
+    reduced by that, floored at 10% of its VRAM. extra0_mb=0: plain v/total."""
+    w=[max(v-(extra0_mb if i==0 else 0),0.1*v) for i,v in enumerate(vrams)]
+    t=sum(w);return [x/t for x in w]
 def draft_compute_bytes(nh,ffn,ub,safety):
     """Compute buffer reserved for the MTP/draft context, which allocates its own
     graph at the same ubatch. Uses the target's nh/ffn as a conservative stand-in
@@ -784,7 +790,18 @@ def fill_kv_mb(total_mb,fixed_mb,reserve_mb):
     """MiB of VRAM the KV cache may fill: min(FILL_FRACTION of total, total -
     FILL_MIN_FREE_MB) minus the fixed parts and the coexist reserve, never < 0."""
     return max(0.0,min(total_mb*FILL_FRACTION,total_mb-FILL_MIN_FREE_MB)-fixed_mb-reserve_mb)
-kv_bytes=fill_kv_mb(tv,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
+# Multi-GPU (more than one card): the pooled fill above leaves only ~338 MiB per
+# card (3% of 11 GiB) for each CUDA context + driver, which is not enough, and
+# llama-server splits layers by --tensor-split so each card must fit on its own.
+# So fill per card: min(97% of v_i, v_i - MULTI_GPU_FREE_MB), minus CUDA_CTX_MB
+# per card. Provisional values (not measured on a GPU).
+MULTI_GPU_FREE_MB=1024;CUDA_CTX_MB=512
+def fill_kv_mb_multi(vrams,fixed_mb,reserve_mb):
+    """fill_kv_mb for several cards: the per-card fills summed, less CUDA_CTX_MB per card."""
+    pool=sum(min(v*FILL_FRACTION,v-MULTI_GPU_FREE_MB) for v in vrams)-len(vrams)*CUDA_CTX_MB
+    return max(0.0,pool-fixed_mb-reserve_mb)
+if ndev>1: kv_bytes=fill_kv_mb_multi(vrams,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
+else: kv_bytes=fill_kv_mb(tv,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
 # Measured KV cost per token (models.json kv_mib_per_1k -> KV_MIB_PER_1K): MiB of
 # VRAM per 1024 tokens of total ctx, taken from a real ctx sweep, so it carries
 # whatever grows with ctx besides the KV cache itself (the MTP draft's cache,
@@ -807,6 +824,11 @@ def kv_calib(ct,ctv,raw):
 def calib_ctx(kv_bytes,mib_per_1k):
     """Total ctx that kv_bytes holds at the measured cost per 1k tokens."""
     return max(0,int(kv_bytes/1048576/mib_per_1k*1024))
+# Without a measured cost the GGUF KV maths undercounts Gemma 4 by ~2.4x (the
+# 12B's measured 20.5 vs computed 8.5 MiB per 1k, see models.json notes), and on
+# several cards an OOM retry is expensive, so there the planner assumes each
+# token costs UNCALIB_KV_FACTOR times more (1 card: unchanged, retry backstops).
+UNCALIB_KV_FACTOR=2.4
 kv_mib_1k=kv_calib(ct,ctv,os.environ.get('KV_MIB_PER_1K',''))
 if kv_mib_1k: print(f'[serve] KV cost {kv_mib_1k} MiB per 1k ctx (measured, KV_MIB_PER_1K)',flush=True)
 # Total context the VRAM budget holds across all slots; how it is split into
@@ -821,7 +843,11 @@ if mmp and os.path.isfile(mmp):
 # n_swa per extra slot, small next to the 12% headroom).
 swa_full=os.environ.get('SWA_FULL','0')=='1'
 kv_lay=kv_layout(meta,arch,nl,hd,nk)
-ctx_budget=int(os.environ.get('CTX_SIZE','0')) or max(512,((calib_ctx(kv_bytes,kv_mib_1k) if kv_mib_1k else kv_ctx_budget(kv_bytes,kv_lay,eb,ub,nl,nkv,nk,hd,swa_full))//512)*512)
+kv_bytes_uncal=kv_bytes
+if ndev>1 and not kv_mib_1k:
+    kv_bytes_uncal=kv_bytes/UNCALIB_KV_FACTOR
+    print(f'[serve] multi-GPU, no measured KV cost: uncalibrated safety factor {UNCALIB_KV_FACTOR} applied to the GGUF KV maths (ctx planned ~{UNCALIB_KV_FACTOR}x smaller)',flush=True)
+ctx_budget=int(os.environ.get('CTX_SIZE','0')) or max(512,((calib_ctx(kv_bytes,kv_mib_1k) if kv_mib_1k else kv_ctx_budget(kv_bytes_uncal,kv_lay,eb,ub,nl,nkv,nk,hd,swa_full))//512)*512)
 if not co_ctx_ok(ctx_budget,pco):
     # fail the load so the caller uses the plain variant (swap) instead
     print(f'[serve] ERROR: CO_RESERVE_MB={pco:.0f} leaves ctx {ctx_budget} < {CO_MIN_RP_CTX}; '
@@ -966,7 +992,7 @@ if dmp and os.path.isfile(dmp):
 if os.environ.get('DRAFT_N'):args+=['--spec-draft-n-max',os.environ['DRAFT_N']]
 if os.environ.get('MLOCK','0')=='1':args+=['--mlock']
 if len(vrams)>1:
-    total=sum(vrams);split=','.join(f'{v/total:.4f}' for v in vrams)
+    split=','.join(f'{w:.4f}' for w in tensor_split(vrams,(pm2+pdraft+(draft_compute_bytes(nh,ffn,ub,SAFETY)/1048576 if pdraft else 0))))
     args+=['--tensor-split',split,'--gpu-layers','999']
 else:
     args+=['--gpu-layers',os.environ.get('GPU_LAYERS','99')]
@@ -1085,7 +1111,7 @@ def supervise(binary,args,ctx,par,st,shrink,attempts=OOM_MAX_ATTEMPTS,state=None
                 try: ch.send_signal(sig)
                 except OSError: pass
         for _s in (_sg.SIGTERM,_sg.SIGINT,_sg.SIGHUP): _sg.signal(_s,_fwd)
-    n=1;retries=0
+    n=1;retries=0;ctx0,par0=ctx,par
     while True:
         if state.get('stopping'): return 143   # stopped between two attempts
         print(f'[serve] exec {binary} {args}'+(f' (attempt {n}/{attempts})' if n>1 else ''),flush=True)
@@ -1103,7 +1129,7 @@ def supervise(binary,args,ctx,par,st,shrink,attempts=OOM_MAX_ATTEMPTS,state=None
         if not oom or ready or state.get('stopping'): return rc
         nxt=shrink(ctx,par) if n<attempts else None
         if nxt is None:
-            msg=(f'llama-server ran out of VRAM at ctx={ctx} par={par} after {n} attempt(s)'
+            msg=(f'llama-server ran out of VRAM (planned ctx={ctx0} par={par0}, last tried ctx={ctx} par={par}) after {n} attempt(s)'
                  +('' if n<attempts else f' (OOM_MAX_ATTEMPTS={attempts})')+'; set a smaller CTX_SIZE/PARALLEL')
             print(f'[serve] ERROR: {msg}',flush=True)
             write_status(dict(st,status='error',error=msg,ctx=ctx,par=par,n_ctx_per_slot=ctx//par,oom_retries=retries,ts=int(time.time())))
