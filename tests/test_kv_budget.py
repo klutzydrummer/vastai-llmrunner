@@ -7,8 +7,8 @@ ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC=open(os.path.join(ROOT,'serve.py')).read()
 NS={'math':math,'BATCH_CAP':4096}
 for n in ast.parse(SRC).body:
-    if isinstance(n,ast.FunctionDef) and n.name in ('kv_layout','kv_ctx_budget','batch_cap','draft_compute_bytes','_co_reserve_mb','co_ctx_ok'): exec(compile(ast.Module([n],[]),'serve.py','exec'),NS)
-NS.update(os=os,CO_MIN_RP_CTX=16384,kv_mib_1k=0,ndev=1,UNCALIB_KV_FACTOR=2.4)
+    if isinstance(n,ast.FunctionDef) and n.name in ('kv_layout','kv_ctx_budget','batch_cap','draft_compute_bytes','_co_reserve_mb','co_ctx_ok','uncalib_factor'): exec(compile(ast.Module([n],[]),'serve.py','exec'),NS)
+NS.update(os=os,CO_MIN_RP_CTX=16384,kv_mib_1k=0,ndev=1,UNCALIB_KV_FACTOR=2.4,ct_auto=False,gpu_frac=1.0,kv_bytes=0)
 a=SRC.index("ub=int(os.environ.get('UBATCH_SIZE'");b=SRC.index('\n',SRC.index('ctx_budget=int(os.environ.get'))
 BLOCK=SRC[a:b]
 GIB=1<<30

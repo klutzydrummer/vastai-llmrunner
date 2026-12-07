@@ -264,3 +264,15 @@ Live checks still open (nothing was measured on a real box):
 - Fill-VRAM sizing on a real GPU.
 - Pantheon KV calibration (first start may OOM once; the retry covers it).
 - Webview memory with up to 120 frames extracted (user pick: test on the next run).
+
+## VRAM-derived settings: unverified pieces (2026-12-06)
+
+- Flash-attention flag form (`--flash-attn on|off|auto` vs a bare switch) is
+  read from the binary's `--help`; the shape is from memory of llama.cpp's
+  arg parsing, the official docs were not reachable when written.
+- Cache-type thresholds (f16 at 65,536 ctx, q8_0 at 24,576), the batch tiers,
+  `MIN_KV_MB` (2048) and the layer-share partial offload are policy/estimates,
+  not measurements.
+- The 2.4x KV factor for the 31B Gemma 4 finetunes is the 12B's ratio. A ctx
+  sweep on a 31B (load at several ctx, read VRAM) would replace it with a
+  `kv_mib_per_1k` entry.

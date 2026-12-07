@@ -73,7 +73,8 @@ omitted:
 serve.py picks these from the detected VRAM unless you override them:
 
 - **KV cache type**: `CACHE_TYPE_K`/`CACHE_TYPE_V` (or `/app/cache_type`) win.
-  Otherwise `auto`: the highest precision of f16, q8_0, q4_0 whose context fits
+  `CACHE_TYPE_K=CACHE_TYPE_V=auto` (opt-in; the registry default stays `q8_0`)
+  picks the highest precision of f16, q8_0, q4_0 whose context fits
   the budget (f16 needs `CACHE_F16_MIN_CTX`, default 65536; q8_0 needs
   `CACHE_Q8_MIN_CTX`, default 24576; else q4_0). The thresholds are policy, not
   measurements.
@@ -84,10 +85,13 @@ serve.py picks these from the detected VRAM unless you override them:
 - **GPU layers**: `GPU_LAYERS` wins. Otherwise 99 while the weights fit,
   and a partial offload (`--gpu-layers N`, layers estimated from file size) when
   they exceed the VRAM left after the KV minimum and compute buffers.
-- **Batch**: `BATCH_SIZE` wins; else capped by ctx, ubatch and a VRAM-scaled cap.
-- **KV cost for Gemma 4**: uncalibrated models use the GGUF maths times
-  `UNCALIB_KV_FACTOR` (2.4, measured on the 12B; UNVERIFIED for 31B), see
-  `docs/known-issues.md`.
+  `GPU_LAYERS=99` (the registry default) means "as many as fit".
+- **Batch**: `BATCH_SIZE` wins; else capped by ctx, ubatch and a cap that is
+  4096 on cards of 24 GiB or more, 2048 from 12 GiB, else 1024 (UNVERIFIED tiers).
+- **KV cost for Gemma 4**: a Gemma 4 without a measured `kv_mib_per_1k` uses
+  the GGUF maths times 2.4 (the 12B's measured/computed ratio; UNVERIFIED for
+  the 31B, needs a ctx sweep on a GPU), on any number of cards. `KV_FACTOR=1`
+  turns it off. The OOM retry stays the backstop.
 
 ## Using it from SillyTavern
 

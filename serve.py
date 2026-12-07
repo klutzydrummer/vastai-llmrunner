@@ -736,10 +736,30 @@ _ct_override='/app/cache_type'
 if os.path.isfile(_ct_override):
     _v=open(_ct_override).read().strip()
     if _v: ct=ctv=_v
+ct_auto=(ct=='auto' or ctv=='auto')
+if ct_auto: ct=ctv='q8_0'   # placeholder until the budget is known (choose_cache_type below)
 cf=float(os.environ.get('COMPUTE_FRACTION','0.12'))
 # Bytes per element. Q8_0 = 34 B per 32 elements (1.0625) is UNVERIFIED: from
 # general ggml knowledge, block_q8_0 was not read (checked 2026-11-25).
-eb={'f16':2.0,'q8_0':1.0625,'q4_0':0.5,'q4_1':0.5625,'f32':4.0,'q5_0':0.625,'q5_1':0.6875}.get(ct,2.0)
+EB={'f16':2.0,'q8_0':1.0625,'q4_0':0.5,'q4_1':0.5625,'f32':4.0,'q5_0':0.625,'q5_1':0.6875}
+eb=EB.get(ct,2.0)
+def choose_cache_type(ctx_at,f16_min,q8_min):
+    """Cache type for CACHE_TYPE_*=auto: the most precise of f16, q8_0, q4_0
+    whose planned total ctx (ctx_at(type)) reaches its minimum; q4_0 otherwise.
+    The minimums are policy, UNVERIFIED (no measurement behind them)."""
+    if ctx_at('f16')>=f16_min: return 'f16'
+    if ctx_at('q8_0')>=q8_min: return 'q8_0'
+    return 'q4_0'
+def offload_plan(nl,wm,other_mb,cap_mb,min_kv_mb):
+    """(gpu_layers, fraction of the weights on the GPU). Everything (99, 1.0)
+    when weights + other + min_kv_mb fit under cap_mb; otherwise only the layers
+    that fit beside min_kv_mb, layers taken as nl equal shares of the weights
+    (the output layer is ignored: UNVERIFIED approximation), never fewer than 0."""
+    room=cap_mb-other_mb-min_kv_mb
+    if wm<=room: return 99,1.0
+    frac=max(0.0,room)/wm
+    return int(nl*frac),frac
+MIN_KV_MB=2048   # KV + slack that a partial offload keeps on the GPU. Provisional, UNVERIFIED
 wm=os.path.getsize(mp)/1048576*1.05
 pm2=os.path.getsize(mmp)/1048576*1.02 if mmp and os.path.isfile(mmp) else 0
 pdraft=os.path.getsize(dmp)/1048576*1.05 if dmp and os.path.isfile(dmp) else 0
@@ -767,11 +787,15 @@ if pco: print(f'[serve] reserving {pco:.0f}MB VRAM for a coexisting media model'
 CO_MIN_RP_CTX=16384
 def co_ctx_ok(ctx_budget,reserve): return not reserve or ctx_budget>=CO_MIN_RP_CTX
 BATCH_CAP=4096
-def batch_cap(ctx,ub):
-    """--batch-size: never above BATCH_CAP, never below ubatch, never above ctx.
+def batch_cap(ctx,ub,vmin=None):
+    """--batch-size: never above the cap, never below ubatch, never above ctx.
     llama.cpp splits a batch into ubatches, so a batch of ctx tokens buys no speed
-    (RUN-1 passed 1,238,016) and only inflates per-batch buffers."""
-    return min(ctx,max(ub,BATCH_CAP))
+    (RUN-1 passed 1,238,016) and only inflates per-batch buffers. The cap is
+    BATCH_CAP (4096) on a card of 24 GiB or more (vmin = smallest card, MiB) and
+    shrinks on small cards: 2048 from 12 GiB, else 1024. The tiers are policy,
+    UNVERIFIED (not measured on a GPU)."""
+    cap=BATCH_CAP if vmin is None or vmin>=24000 else min(BATCH_CAP,2048) if vmin>=12000 else min(BATCH_CAP,1024)
+    return min(ctx,max(ub,cap))
 def tensor_split(vrams,extra0_mb):
     """--tensor-split fractions: proportional to VRAM, but GPU 0 also holds the
     mmproj and the draft model (extra0_mb: weights + compute), so its share is
@@ -814,8 +838,20 @@ def fill_kv_mb_multi(vrams,fixed_mb,reserve_mb):
     """fill_kv_mb for several cards: the per-card fills summed, less CUDA_CTX_MB per card."""
     pool=sum(min(v*FILL_FRACTION,v-MULTI_GPU_FREE_MB) for v in vrams)-len(vrams)*CUDA_CTX_MB
     return max(0.0,pool-fixed_mb-reserve_mb)
+# Partial offload (one GPU): GPU_LAYERS unset or 99 means "as many layers as
+# fit". When the weights do not fit beside MIN_KV_MB of KV and the compute
+# buffers, only a share of the layers goes to the GPU (the rest run on the CPU
+# from host RAM) instead of the old warn-and-hope. An explicit other GPU_LAYERS
+# is passed as given. Several cards keep --gpu-layers 999 and --tensor-split.
+_gl=os.environ.get('GPU_LAYERS','99').strip().lower()
+gpu_frac=1.0;gpu_layers_arg=_gl or '99'
+if ndev==1 and tv>0 and _gl in ('','99','auto'):
+    _n,gpu_frac=offload_plan(nl,wm,pm2+pdraft+pembed+compute_total/1048576+pco,min(tv*FILL_FRACTION,tv-FILL_MIN_FREE_MB),MIN_KV_MB)
+    gpu_layers_arg=str(_n)
+    if gpu_frac<1.0: print(f'[serve] warn: weights {wm:.0f}MB do not fit {tv:.0f}MB VRAM: partial offload, --gpu-layers {_n} of {nl} (rest on CPU, needs host RAM)',flush=True)
+wm_gpu=wm*gpu_frac
 if ndev>1: kv_bytes=fill_kv_mb_multi(vrams,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
-else: kv_bytes=fill_kv_mb(tv,wm+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
+else: kv_bytes=fill_kv_mb(tv,wm_gpu+pm2+pdraft+pembed+compute_total/1048576,pco)*1048576
 # Measured KV cost per token (models.json kv_mib_per_1k -> KV_MIB_PER_1K): MiB of
 # VRAM per 1024 tokens of total ctx, taken from a real ctx sweep, so it carries
 # whatever grows with ctx besides the KV cache itself (the MTP draft's cache,
@@ -843,6 +879,18 @@ def calib_ctx(kv_bytes,mib_per_1k):
 # several cards an OOM retry is expensive, so there the planner assumes each
 # token costs UNCALIB_KV_FACTOR times more (1 card: unchanged, retry backstops).
 UNCALIB_KV_FACTOR=2.4
+# 31B Gemma 4 has no measurement. The 2.4x is the 12B's measured/computed ratio;
+# what drives it (draft KV, compute buffers growing with ctx) is not in the GGUF
+# geometry, so whether it holds for the 31B is UNVERIFIED (docs/known-issues.md,
+# "Rentals needed": ctx sweep on a 31B). It is applied to any Gemma 4 without a
+# measured cost, on any number of cards: too small a ctx is the safe side, and
+# the OOM retry is the backstop either way. KV_FACTOR overrides (1 = off).
+def uncalib_factor(arch,ndev,env=None):
+    raw=(os.environ.get('KV_FACTOR','') if env is None else env).strip()
+    try:
+        if raw and float(raw)>0: return float(raw)
+    except ValueError: pass
+    return UNCALIB_KV_FACTOR if (ndev>1 or str(arch).startswith('gemma4')) else 1.0
 kv_mib_1k=kv_calib(ct,ctv,os.environ.get('KV_MIB_PER_1K',''))
 if kv_mib_1k: print(f'[serve] KV cost {kv_mib_1k} MiB per 1k ctx (measured, KV_MIB_PER_1K)',flush=True)
 # Total context the VRAM budget holds across all slots; how it is split into
@@ -858,9 +906,21 @@ if mmp and os.path.isfile(mmp):
 swa_full=os.environ.get('SWA_FULL','0')=='1'
 kv_lay=kv_layout(meta,arch,nl,hd,nk)
 kv_bytes_uncal=kv_bytes
-if ndev>1 and not kv_mib_1k:
-    kv_bytes_uncal=kv_bytes/UNCALIB_KV_FACTOR
-    print(f'[serve] multi-GPU, no measured KV cost: uncalibrated safety factor {UNCALIB_KV_FACTOR} applied to the GGUF KV maths (ctx planned ~{UNCALIB_KV_FACTOR}x smaller)',flush=True)
+def _kv_uncal(kv_mib_1k):
+    f=uncalib_factor(arch,ndev)
+    if kv_mib_1k or f==1.0: return kv_bytes/max(gpu_frac,0.1),1.0
+    return kv_bytes/max(gpu_frac,0.1)/f,f
+kv_bytes_uncal,_f=_kv_uncal(kv_mib_1k)
+if _f!=1.0: print(f'[serve] no measured KV cost: uncalibrated safety factor {_f} applied to the GGUF KV maths (ctx planned ~{_f}x smaller; UNVERIFIED for this model)',flush=True)
+if ct_auto:
+    def _ctx_at(t):
+        e=EB.get(t,2.0)
+        if t==KV_CALIB_CACHE and kv_mib_1k: return calib_ctx(kv_bytes,kv_mib_1k)
+        return kv_ctx_budget(kv_bytes/max(gpu_frac,0.1)/uncalib_factor(arch,ndev),kv_lay,e,ub,nl,nkv,nk,hd,swa_full)
+    ct=ctv=choose_cache_type(_ctx_at,int(os.environ.get('CACHE_F16_MIN_CTX','65536') or 65536),int(os.environ.get('CACHE_Q8_MIN_CTX','24576') or 24576))
+    eb=EB[ct]; kv_mib_1k=kv_mib_1k if ct==KV_CALIB_CACHE else 0.0
+    kv_bytes_uncal,_f=_kv_uncal(kv_mib_1k)
+    print(f'[serve] cache type auto -> {ct}/{ctv}',flush=True)
 ctx_budget=int(os.environ.get('CTX_SIZE','0')) or max(512,((calib_ctx(kv_bytes,kv_mib_1k) if kv_mib_1k else kv_ctx_budget(kv_bytes_uncal,kv_lay,eb,ub,nl,nkv,nk,hd,swa_full))//512)*512)
 if not co_ctx_ok(ctx_budget,pco):
     # fail the load so the caller uses the plain variant (swap) instead
@@ -978,19 +1038,19 @@ print(f'[serve] slots: {par} ({slots_src}; auto={slots_auto}, range {slots_min}-
       +(f' — {ctx_note}' if ctx_note else ''),flush=True)
 if not ctx_train_known:
     n_ctx_train=ctx   # GGUF didn't say; keep reporting something sane
-batch=int(os.environ.get('BATCH_SIZE','0')) or batch_cap(ctx,ub)
+batch=int(os.environ.get('BATCH_SIZE','0')) or batch_cap(ctx,ub,min(vrams) if vrams else None)
 if kv_mib_1k: kv_used=kv_mib_1k*ctx/1024*1048576
 elif kv_lay and kv_lay[2]>0 and not swa_full: kv_used=kv_lay[0]*eb*ctx+kv_lay[1]*eb*min(ctx,-(-(kv_lay[2]*par+ub)//256)*256)
 elif kv_lay: kv_used=sum(kv_lay[:2])*eb*ctx
 else: kv_used=2*nkv*nk*hd*eb*ctx
-vram_used_mb=int(wm+pm2+kv_used/1048576+compute_total/1048576)
+vram_used_mb=int(wm_gpu+pm2+kv_used/1048576+compute_total/1048576)
 print(f'[serve] arch={arch} nl={nl} nkv={nkv} nh={nh} nk={nk} hd={hd} ffn={ffn}',flush=True)
 print(f'[serve] ctx={ctx} per_slot={ctx//par} batch={batch} ubatch={ub} par={par}',flush=True)
 print(f'[serve] weights={wm:.0f}MB mmproj={pm2:.0f}MB draft={pdraft:.0f}MB embed={pembed:.0f}MB kv={kv_used/1048576:.0f}MB compute~{compute_total/1048576:.0f}MB',flush=True)
 load_st={'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'ctx_budget_raw':ctx_budget_raw,'ctx_cap_note':cap_note,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src,'oom_retries':0,
          # runner block (guard.py serves these under /props "runner")
          'vram_total_mb':int(tv),'vrams_mb':[int(v) for v in vrams],'gpus':_gpu_names(),
-         'cache_type_k':ct,'cache_type_v':ctv,'quant':quant_from_name(os.path.basename(mp)),
+         'cache_type_k':ct,'cache_type_v':ctv,'cache_type_auto':ct_auto,'gpu_layers':('999' if len(vrams)>1 else gpu_layers_arg),'gpu_layers_total':nl,'quant':quant_from_name(os.path.basename(mp)),
          'vision':bool(mmp and os.path.isfile(mmp)),'batch':batch,'ubatch':ub}
 write_status(load_st)
 args=['--model',mp,'--ctx-size',str(ctx),'--batch-size',str(batch),'--ubatch-size',str(ub),'--parallel',str(par)]
@@ -1013,7 +1073,7 @@ if len(vrams)>1:
     split=','.join(f'{w:.4f}' for w in tensor_split(vrams,(pm2+pdraft+(draft_compute_bytes(nh,ffn,ub,SAFETY)/1048576 if pdraft else 0))))
     args+=['--tensor-split',split,'--gpu-layers','999']
 else:
-    args+=['--gpu-layers',os.environ.get('GPU_LAYERS','99')]
+    args+=['--gpu-layers',gpu_layers_arg]
 mtp_depth=int(meta.get(f'{arch}.mtp_depth',0) or 0)
 mtp_env=os.environ.get('MTP_DRAFT_MAX','')
 if mtp_env:
@@ -1052,6 +1112,32 @@ def supports_flag(b,flag):
     except Exception as e:
         print(f'[serve] warn: could not read {b} --help ({e}), skipping {flag}',flush=True)
         return False
+
+def flash_attn_args(help_text,mode,ctv):
+    """Arguments for flash attention. mode FLASH_ATTN: on|off|auto (default:
+    on when the V cache is quantised, which llama.cpp only allows with flash
+    attention, else auto = pass nothing). Current llama.cpp takes
+    `-fa, --flash-attn [on|off|auto]` (a value); older builds had a bare
+    `-fa` switch. Which one this binary has is read from its --help.
+    UNVERIFIED against the official docs (not reachable when this was written):
+    the value form is from llama.cpp's common/arg.cpp as remembered."""
+    mode=(mode or 'auto').strip().lower()
+    if mode not in ('on','off','auto'): mode='auto'
+    if mode=='auto' and ctv not in ('f16','f32','bf16'): mode='on'
+    if mode=='auto': return [],'auto'
+    if '--flash-attn' not in help_text and '-fa' not in help_text: return [],mode+' (binary has no --flash-attn)'
+    valued=any(t in help_text for t in ('[on|off|auto]','on|off|auto'))
+    if valued: return ['--flash-attn',mode],mode
+    return (['--flash-attn'],mode) if mode=='on' else ([],mode)
+def _help_text(b):
+    try:
+        h=sp.run([b,'--help'],capture_output=True,text=True,timeout=30); return (h.stdout or '')+(h.stderr or '')
+    except Exception as e:
+        print(f'[serve] warn: could not read {b} --help ({e})',flush=True); return ''
+_fa_args,fa_mode=flash_attn_args(_help_text(binary),os.environ.get('FLASH_ATTN',''),ctv)
+args+=_fa_args
+load_st['flash_attn']=fa_mode
+print(f'[serve] flash-attn={fa_mode}',flush=True)
 
 # llama.cpp's automatic memory fitting (--fit, on by default) probes context
 # creation before the real load, and some architectures reject that probe
