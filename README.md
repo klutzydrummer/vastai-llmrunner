@@ -41,6 +41,54 @@ change guard's), so Caddy is the only door; reach `:5005` from a browser with
 `ssh -L 5005:127.0.0.1:5005`. SillyTavern's "API key" field is sent as the
 bearer token, so paste the token there.
 
+## Runner info in /props
+
+`GET /props` and `GET /v1/internal/model/info` (and `/slots`, which is a list
+and gains no extra key) keep llama.cpp's own field names (`total_slots`,
+`model_path`, `chat_template`, `modalities.vision`,
+`default_generation_settings.n_ctx` = per-slot ctx). Whatever llama.cpp has no
+field for goes under one key, `runner`, read from `/tmp/serve_status.json`
+(written by serve.py). guard adds it to llama-swap's real answer, or builds the
+whole body when llama-swap has none (no model loaded). Keys with no value are
+omitted:
+
+| `runner.` key | meaning |
+| --- | --- |
+| `vram_mb` | detected total VRAM, all GPUs, MiB |
+| `vram_mb_per_gpu` | the same per card |
+| `vram_planned_mb` | what the plan expects to use (weights + KV + compute) |
+| `gpu` | GPU names (nvidia-smi) |
+| `cache_type_k`, `cache_type_v` | KV cache types in use |
+| `flash_attn` | `on` / `off` / `auto` as passed (see [VRAM-derived settings](#vram-derived-settings)) |
+| `quant` | weight quant parsed from the GGUF file name (`Q6_K`...), absent if the name has none |
+| `vision` | an mmproj is loaded |
+| `gpu_layers`, `batch`, `ubatch` | offload and batch sizes |
+| `slots`, `n_ctx_total`, `n_ctx_per_slot`, `n_ctx_train` | slot count and contexts |
+| `status` | serve.py status (`loading`, `ready`, `error`...) |
+
+`/props` also gets `modalities: {vision, audio: false}` when synthesised.
+
+## VRAM-derived settings
+
+serve.py picks these from the detected VRAM unless you override them:
+
+- **KV cache type**: `CACHE_TYPE_K`/`CACHE_TYPE_V` (or `/app/cache_type`) win.
+  Otherwise `auto`: the highest precision of f16, q8_0, q4_0 whose context fits
+  the budget (f16 needs `CACHE_F16_MIN_CTX`, default 65536; q8_0 needs
+  `CACHE_Q8_MIN_CTX`, default 24576; else q4_0). The thresholds are policy, not
+  measurements.
+- **Flash attention**: a quantised V cache needs it, so it is passed as
+  `--flash-attn on` then (the form is taken from the binary's `--help`: a value
+  `on|off|auto` on current builds, bare flag on older ones). `FLASH_ATTN=on|off|auto`
+  overrides; `auto` passes nothing.
+- **GPU layers**: `GPU_LAYERS` wins. Otherwise 99 while the weights fit,
+  and a partial offload (`--gpu-layers N`, layers estimated from file size) when
+  they exceed the VRAM left after the KV minimum and compute buffers.
+- **Batch**: `BATCH_SIZE` wins; else capped by ctx, ubatch and a VRAM-scaled cap.
+- **KV cost for Gemma 4**: uncalibrated models use the GGUF maths times
+  `UNCALIB_KV_FACTOR` (2.4, measured on the 12B; UNVERIFIED for 31B), see
+  `docs/known-issues.md`.
+
 ## Using it from SillyTavern
 
 **Text generation** — Chat Completion → Custom (OpenAI-compatible):

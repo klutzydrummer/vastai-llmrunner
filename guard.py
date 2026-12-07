@@ -223,6 +223,35 @@ def load_props():
     try: return json.loads(open(STATUS).read())
     except: return {}
 
+def runner_info(p=None):
+    """The `runner` block: what the llama.cpp API does not say, read from
+    serve.py's /tmp/serve_status.json (None keys are dropped). Contract in
+    README "Runner info in /props". vram_mb is the detected TOTAL of all GPUs;
+    vram_planned_mb is what the plan expects to use."""
+    p=load_props() if p is None else p
+    if not p: return None
+    ctx=p.get('ctx',4096); par=p.get('par',1) or 1
+    per=p.get('n_ctx_per_slot',ctx//par)
+    r={'vram_mb':p.get('vram_total_mb'),'vram_mb_per_gpu':p.get('vrams_mb'),
+       'vram_planned_mb':p.get('vram_mb'),'gpu':p.get('gpus'),
+       'cache_type_k':p.get('cache_type_k'),'cache_type_v':p.get('cache_type_v'),
+       'flash_attn':p.get('flash_attn'),'quant':p.get('quant'),'vision':bool(p.get('vision')),
+       'gpu_layers':p.get('gpu_layers'),'batch':p.get('batch'),'ubatch':p.get('ubatch'),
+       'slots':par,'n_ctx_total':ctx,'n_ctx_per_slot':per,'n_ctx_train':p.get('n_ctx_train'),
+       'status':p.get('status')}
+    return {k:v for k,v in r.items() if v is not None}
+
+def with_runner(path,raw):
+    """raw JSON body of an upstream /props or model/info answer with the
+    `runner` key added; the body unchanged when it is not a JSON object or
+    there is no status yet. /slots is a list, so it has no room for it."""
+    if path=='/slots': return raw
+    try:
+        d=json.loads(raw); r=runner_info()
+        if not isinstance(d,dict) or not r: return raw
+        d['runner']=r; return json.dumps(d).encode()
+    except Exception: return raw
+
 def synth(path):
     p=load_props()
     if not p: return None
@@ -238,11 +267,14 @@ def synth(path):
               for i in range(par)]
     elif path=='/props':
         body={'total_slots':par,'model_path':mid,'chat_template':'',
+              'modalities':{'vision':bool(p.get('vision')),'audio':False},
               'default_generation_settings':{'n_ctx':per}}
     else:
         body={'id':mid,'object':'model','owned_by':'llamacpp',
               'n_ctx':ctx,'n_ctx_train':train,
               'meta':{'n_ctx_train':train,'n_ctx':ctx}}
+    r=runner_info(p)
+    if r and path!='/slots': body['runner']=r
     return json.dumps(body).encode()
 
 class G(BaseHTTPRequestHandler):
@@ -294,10 +326,10 @@ class G(BaseHTTPRequestHandler):
                 raw=r.read()
                 if r.status==200:
                     _cache[path]=(r.status,list(r.getheaders()),raw)
-                    self.buf_send(r.status,r.getheaders(),raw)
+                    self.buf_send(r.status,r.getheaders(),with_runner(path,raw))
                 else:
                     if path in _cache:
-                        s,h,b=_cache[path]; self.buf_send(s,h,b)
+                        s,h,b=_cache[path]; self.buf_send(s,h,with_runner(path,b))
                     else:
                         sv=synth(path)
                         if sv: self.buf_send(200,[('Content-Type','application/json')],sv)

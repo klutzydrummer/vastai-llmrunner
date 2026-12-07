@@ -693,6 +693,20 @@ def _llama_vrams():
     except Exception as e:
         print(f'[serve] llama-server --list-devices failed: {e}',flush=True); return []
 
+def _gpu_names():
+    """GPU model names (best effort, nvidia-smi only); [] when unreadable."""
+    try:
+        r=sp.run(['nvidia-smi','--query-gpu=name','--format=csv,noheader'],capture_output=True,text=True,timeout=10)
+        return [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode==0 else []
+    except Exception: return []
+
+def quant_from_name(name):
+    """Quantisation label from a GGUF file name ('...Q6_K.gguf' -> 'Q6_K',
+    'IQ4_XS', 'BF16', 'F16'); '' when the name has none."""
+    import re
+    m=re.search(r'(?<![A-Za-z0-9])((?:IQ|Q)\d(?:_[A-Z0-9]+)*|BF16|F16|F32)(?![A-Za-z0-9])',name,re.I)
+    return m.group(1).upper() if m else ''
+
 def _detect_vrams():
     """MiB per GPU. VRAM_MB (one number, or one per GPU comma-separated) wins;
     otherwise nvidia-smi, then NVML, then llama-server --list-devices."""
@@ -973,7 +987,11 @@ vram_used_mb=int(wm+pm2+kv_used/1048576+compute_total/1048576)
 print(f'[serve] arch={arch} nl={nl} nkv={nkv} nh={nh} nk={nk} hd={hd} ffn={ffn}',flush=True)
 print(f'[serve] ctx={ctx} per_slot={ctx//par} batch={batch} ubatch={ub} par={par}',flush=True)
 print(f'[serve] weights={wm:.0f}MB mmproj={pm2:.0f}MB draft={pdraft:.0f}MB embed={pembed:.0f}MB kv={kv_used/1048576:.0f}MB compute~{compute_total/1048576:.0f}MB',flush=True)
-load_st={'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'ctx_budget_raw':ctx_budget_raw,'ctx_cap_note':cap_note,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src,'oom_retries':0}
+load_st={'status':'loading','model':os.path.basename(mp),'ctx':ctx,'n_ctx_train':n_ctx_train,'n_ctx_per_slot':ctx//par,'vram_mb':vram_used_mb,'par':par,'port':int(PORT),'ts':int(time.time()),'ctx_overflow':co,'ctx_note':ctx_note,'ctx_train_known':ctx_train_known,'model_id':MODEL_ID,'ctx_budget':ctx_budget,'ctx_budget_raw':ctx_budget_raw,'ctx_cap_note':cap_note,'slots_auto':slots_auto,'slots_min':slots_min,'slots_max':slots_max,'slots_src':slots_src,'oom_retries':0,
+         # runner block (guard.py serves these under /props "runner")
+         'vram_total_mb':int(tv),'vrams_mb':[int(v) for v in vrams],'gpus':_gpu_names(),
+         'cache_type_k':ct,'cache_type_v':ctv,'quant':quant_from_name(os.path.basename(mp)),
+         'vision':bool(mmp and os.path.isfile(mmp)),'batch':batch,'ubatch':ub}
 write_status(load_st)
 args=['--model',mp,'--ctx-size',str(ctx),'--batch-size',str(batch),'--ubatch-size',str(ub),'--parallel',str(par)]
 args+=['--host','0.0.0.0','--port',PORT]
