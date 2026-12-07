@@ -19,12 +19,34 @@ The embedding model runs in its own `llama-server` process **outside**
 llama-swap, so it is never swapped out: text generation and embeddings work at
 the same time, from the same base URL.
 
+## API auth
+
+Every request to `:5000` (chat API, embeddings, `/editor`, `/terminal`, `/ui`,
+`/logs`) needs `Authorization: Bearer <token>`; a missing or wrong token gets an
+empty `401`. There is no open path. The token is 32 random bytes (64 hex) made
+by `guard.py` at each boot, stored in `/app/api_token` (root, mode 0600; path
+overridable with `API_TOKEN_FILE`), compared in constant time, and never put in
+the repo, the env, the logs or the Vast onstart text. Fetch it over ssh only:
+
+```
+ssh -p <port> root@<host> cat /app/api_token
+```
+
+Caddy asks guard (`/__auth`, `forward_auth`) before routing, and guard checks
+again on its own port. The only unauthenticated request is a browser CORS
+preflight (`OPTIONS` on the chat paths): it carries no data, and the real
+`POST` still needs the token. `llama-swap` (:8080), guard (:8081), the editor
+(:5005) and the terminal (:5006) listen on loopback only (`GUARD_BIND` to
+change guard's), so Caddy is the only door; reach `:5005` from a browser with
+`ssh -L 5005:127.0.0.1:5005`. SillyTavern's "API key" field is sent as the
+bearer token, so paste the token there.
+
 ## Using it from SillyTavern
 
 **Text generation** — Chat Completion → Custom (OpenAI-compatible):
 
 - Custom Endpoint (Base URL): `https://<your-tunnel>/v1`
-- API key: anything non-empty
+- API key: the rental's token (see [API auth](#api-auth))
 - Pick the model from the list. The number of parallel slots is chosen per
   model (see [Slots](#slots)).
 

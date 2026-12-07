@@ -35,6 +35,14 @@ for the dead-man guard itself.
   `cat` `/app/hf_token`, `/app/params.json` or the container env into logs or
   reports. (It is no longer written to `config.yaml`.)
 
+## API token
+
+`:5000` needs `Authorization: Bearer <token>`. Fetch the per-rental token over
+the ssh channel (never from the Vast API or onstart text), keep it in a 0600
+file at home, and pass it as the API key / bearer header (videotest:
+`X-Custom-Key`). It changes on every boot:
+`ssh -p <port> root@<host> cat /app/api_token`. Never paste it in a log or report.
+
 ## Home relay (phone → videotest → box)
 
 - One ssh session carries both directions:

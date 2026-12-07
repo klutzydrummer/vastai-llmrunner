@@ -291,6 +291,10 @@ start_embed(){
 
 # ── service startup ───────────────────────────────────────────────────────────
 start_services(){
+    # API token: guard (re)creates /app/api_token (root 0600) on every boot.
+    # Drop any leftover from an image/snapshot so the token is per boot.
+    rm -f /app/api_token
+
     LOG "starting cfgedit"
     python3 /tmp/cfgedit.py > /tmp/cfgedit.log 2>&1 &
     CFGEDIT_PID=$!
@@ -310,13 +314,25 @@ start_services(){
     wait_port rtr "$RTR_PORT" 30 || ERR "rtr failed to bind port $RTR_PORT; media-dossier requests will fail"
 
     LOG "starting llama-swap"
-    llama-swap --config /app/config.yaml --listen 0.0.0.0:8080 --watch-config \
+    llama-swap --config /app/config.yaml --listen 127.0.0.1:8080 --watch-config \
         > /tmp/llama-swap.log 2>&1 &
     LLAMA_SWAP_PID=$!
 
     LOG "writing Caddyfile"
     cat > /tmp/Caddyfile << 'CADDY'
 :5000 {
+  # Everything needs `Authorization: Bearer <token>` (guard checks it, see
+  # guard.py). Only a CORS preflight skips the check (browsers send no headers
+  # on it); guard answers it and still 401s anything but a chat preflight.
+  @preflight method OPTIONS
+  handle @preflight {
+    reverse_proxy localhost:8081
+  }
+  handle {
+  route {
+  forward_auth localhost:8081 {
+    uri /__auth
+  }
   handle /terminal* {
     reverse_proxy localhost:5006
   }
@@ -341,6 +357,8 @@ start_services(){
   }
   handle {
     reverse_proxy localhost:8081
+  }
+  }
   }
 }
 CADDY
