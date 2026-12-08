@@ -66,7 +66,7 @@ def load_profile(path):
             raise Fail(2, 'profile missing key: %s' % k)
     p.setdefault('allowance_gb', 2); p.setdefault('poll_minutes', 15)
     p.setdefault('window_hours', 6); p.setdefault('extra_usd', 0.01)
-    p.setdefault('deadman2_extra_minutes', 60)
+    p.setdefault('deadman2_extra_minutes', 2)
     return p
 
 
@@ -171,6 +171,63 @@ def ports_of(inst):
     return inst.get('ports') or {}
 
 
+def post_create(iid, offer, w, p, t0, args):
+    def kill(code, msg):
+        destroy(iid)
+        f = Fail(code, msg); f.destroyed = True
+        return f
+    # post-create gate: the profile env has names, so the instance must show them
+    names = []
+    t_end = time.time() + args.gate_window
+    while True:
+        names = env_names(instance_obj(iid).get('extra_env'))
+        if names or time.time() >= t_end:
+            break
+        time.sleep(args.gate_interval)
+    inst = instance_obj(iid)
+    names = env_names(inst.get('extra_env')) or names
+    if not names:
+        log('post-create gate: extra_env empty/missing after %ss; destroying' % args.gate_window)
+        raise kill(5, 'POST-CREATE REFUSED: extra_env not visible')
+    bad = bad_names(names)
+    if bad:
+        log('post-create gate: secret-like env names %s; destroying' % ','.join(bad))
+        raise kill(5, 'POST-CREATE REFUSED: env key names: %s' % ','.join(names))
+    idc = inst.get('inet_down_cost')
+    if idc is not None and idc > offer.get('inet_down_cost', 0) + 1e-9:
+        log('inet_down_cost %s > offer %s; destroying' % (idc, offer.get('inet_down_cost')))
+        raise kill(6, 'inet_down_cost mismatch: instance %s > offer %s' % (idc, offer.get('inet_down_cost')))
+    log('post-create gate ok; env key names: %s' % ','.join(names))
+    if not arm(iid, p, t0):
+        log('dead-man arming failed; destroying')
+        raise kill(7, 'dead-man arm failed')
+    log('dead-man armed (+%d min, backup +%d min)' % (
+        p['deadman_minutes'], p['deadman_minutes'] + p['deadman2_extra_minutes']))
+    state = {'id': iid, 'offer_id': offer['id'], 'gpu': offer.get('gpu_name'),
+             'dph': offer['dph_total'], 'inet_down_cost': offer.get('inet_down_cost'),
+             'worst_usd': round(w, 6), 'T0': t0.strftime('%Y-%m-%dT%H:%M:%SZ'),
+             'deadline': (t0 + datetime.timedelta(minutes=p['deadman_minutes'])).strftime('%Y-%m-%dT%H:%M:%SZ'),
+             'ssh_host': None, 'ssh_port': None, 'ports': {}}
+    end = time.time() + args.port_wait_seconds
+    while True:
+        try:
+            i = instance_obj(iid)
+        except Fail:  # armed now: a flaky query must not fail the run
+            i = {}
+        pm = ports_of(i)
+        hp = lambda k: ((pm.get(k) or [{}])[0] or {}).get('HostPort')
+        if pm and hp('22/tcp') and i.get('public_ipaddr'):
+            state.update(ssh_host=i['public_ipaddr'], ssh_port=hp('22/tcp'), ports=pm,
+                         ssh={'host': i['public_ipaddr'], 'port': hp('22/tcp')},
+                         port_5000=hp('5000/tcp'), port_5005=hp('5005/tcp'))
+            break
+        if time.time() >= end:
+            log('ports not mapped yet; state written without them')
+            break
+        time.sleep(10)
+    return state
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--profile', required=True)
@@ -178,6 +235,8 @@ def main(argv=None):
     ap.add_argument('--once', action='store_true', help='single search, no polling')
     ap.add_argument('--out')
     ap.add_argument('--port-wait-seconds', type=float, default=600)
+    ap.add_argument('--gate-window', type=float, default=60)
+    ap.add_argument('--gate-interval', type=float, default=5)
     args = ap.parse_args(argv)
     try:
         return run(args)
@@ -205,41 +264,16 @@ def run(args):
     del raw
     t0 = datetime.datetime.now(datetime.timezone.utc)
     log('created instance %d' % iid)
-    # post-create gate (within 60 s)
-    inst = instance_obj(iid)
-    names = env_names(inst.get('extra_env'))
-    bad = bad_names(names)
-    if bad:
-        log('post-create gate: secret-like env names %s; destroying' % ','.join(bad))
-        destroy(iid)
-        raise Fail(5, 'POST-CREATE REFUSED: env key names: %s' % ','.join(names))
-    idc = inst.get('inet_down_cost')
-    if idc is not None and idc > offer.get('inet_down_cost', 0) + 1e-9:
-        log('inet_down_cost %s > offer %s; destroying' % (idc, offer.get('inet_down_cost')))
-        destroy(iid)
-        raise Fail(6, 'inet_down_cost mismatch: instance %s > offer %s' % (idc, offer.get('inet_down_cost')))
-    log('post-create gate ok; env key names: %s' % ','.join(names))
-    if not arm(iid, p, t0):
-        log('dead-man arming failed; destroying')
-        destroy(iid)
-        raise Fail(7, 'dead-man arm failed')
-    log('dead-man armed (+%d min, backup +%d min)' % (
-        p['deadman_minutes'], p['deadman_minutes'] + p['deadman2_extra_minutes']))
-    state = {'id': iid, 'offer_id': offer['id'], 'gpu': offer.get('gpu_name'),
-             'dph': offer['dph_total'], 'inet_down_cost': offer.get('inet_down_cost'),
-             'worst_usd': round(w, 6), 'T0': t0.strftime('%Y-%m-%dT%H:%M:%SZ'),
-             'deadline': (t0 + datetime.timedelta(minutes=p['deadman_minutes'])).strftime('%Y-%m-%dT%H:%M:%SZ'),
-             'ssh_host': None, 'ssh_port': None, 'ports': {}}
-    end = time.time() + args.port_wait_seconds
-    while True:
-        i = instance_obj(iid)
-        if ports_of(i) and i.get('ssh_host'):
-            state.update(ssh_host=i.get('ssh_host'), ssh_port=i.get('ssh_port'), ports=ports_of(i))
-            break
-        if time.time() >= end:
-            log('ports not mapped yet; state written without them')
-            break
-        time.sleep(10)
+    try:
+        state = post_create(iid, offer, w, p, t0, args)
+    except BaseException as e:  # incl. KeyboardInterrupt: never leave a rented, unguarded box
+        if not isinstance(e, Fail):
+            log('error before dead-man armed (%s); destroying instance %d' % (type(e).__name__, iid))
+        if not getattr(e, 'destroyed', False):
+            destroy(iid)
+        if isinstance(e, (Fail, KeyboardInterrupt, SystemExit)):
+            raise
+        raise Fail(2, 'post-create error (%s); instance destroyed' % type(e).__name__)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:

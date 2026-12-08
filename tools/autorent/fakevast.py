@@ -13,14 +13,14 @@ if k == 'search offers':
     seq = scn['offers']
     print(json.dumps(seq[min(n, len(seq) - 1)]))
 elif k == 'search templates':
-    print(json.dumps([{'hash_id': 'H', 'env': scn.get('tpl_env', '-p 22:22 -e FOO=1')}]))
+    print(json.dumps([dict({'hash_id': 'H', 'name': 'new', 'image': 'img', 'tag': 't1', 'args_str': '', 'docker_login_pass': 'LOGINPASS', 'env': scn.get('tpl_env', '-p 22:22 -e FOO=1')}, **scn.get('tpl_extra', {}))]))
 elif k == 'create instance':
     print(json.dumps({'success': True, 'new_contract': 777, 'instance_api_key': 'SECRETAPIKEY123'}))
 elif k == 'show instance':
-    print(json.dumps(scn['instance']))
+    print(scn['instance_raw'] if 'instance_raw' in scn else json.dumps(scn['instance']))
 elif k == 'show instances':
     print('[]' if os.path.exists(D + '/gone') else '[{"id": 777}]')
 elif k == 'destroy instance':
     open(D + '/gone', 'w').write('1')
 elif k == 'create template':
-    print(json.dumps({'success': True, 'template': {'hash_id': 'NEWHASH'}}))
+    print(json.dumps(scn.get('create_tpl_resp', {'success': True, 'template': {'hash_id': 'NEWHASH'}})))
