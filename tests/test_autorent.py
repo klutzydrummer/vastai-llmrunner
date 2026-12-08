@@ -6,7 +6,11 @@ FAKE = os.path.join(AR, 'fakevast.py')
 FARM = os.path.join(AR, 'fakearm.sh')
 
 def mkd():
-    base = os.path.expanduser('~/.cache/vast-runners-pirp'); os.makedirs(base, exist_ok=True)
+    base = os.path.expanduser('~/.cache/vast-runners-pirp')
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        base = None  # unwritable (sandbox): system temp, like the repo's other tests
     return tempfile.mkdtemp(prefix='autorent-', dir=base)
 
 def offer(i, dph, cost=0.01, rel=0.99):
