@@ -19,86 +19,12 @@ The embedding model runs in its own `llama-server` process **outside**
 llama-swap, so it is never swapped out: text generation and embeddings work at
 the same time, from the same base URL.
 
-## API auth
-
-Every request to `:5000` (chat API, embeddings, `/editor`, `/terminal`, `/ui`,
-`/logs`) needs `Authorization: Bearer <token>`; a missing or wrong token gets an
-empty `401`. There is no open path. The token is 32 random bytes (64 hex) made
-by `guard.py` at each boot, stored in `/app/api_token` (root, mode 0600; path
-overridable with `API_TOKEN_FILE`), compared in constant time, and never put in
-the repo, the env, the logs or the Vast onstart text. Fetch it over ssh only:
-
-```
-ssh -p <port> root@<host> cat /app/api_token
-```
-
-Caddy asks guard (`/__auth`, `forward_auth`) before routing, and guard checks
-again on its own port. The only unauthenticated request is a browser CORS
-preflight (`OPTIONS` on the chat paths): it carries no data, and the real
-`POST` still needs the token. `llama-swap` (:8080), guard (:8081), the editor
-(:5005) and the terminal (:5006) listen on loopback only (`GUARD_BIND` to
-change guard's), so Caddy is the only door; reach `:5005` from a browser with
-`ssh -L 5005:127.0.0.1:5005`. SillyTavern's "API key" field is sent as the
-bearer token, so paste the token there.
-
-## Runner info in /props
-
-`GET /props` and `GET /v1/internal/model/info` (and `/slots`, which is a list
-and gains no extra key) keep llama.cpp's own field names (`total_slots`,
-`model_path`, `chat_template`, `modalities.vision`,
-`default_generation_settings.n_ctx` = per-slot ctx). Whatever llama.cpp has no
-field for goes under one key, `runner`, read from `/tmp/serve_status.json`
-(written by serve.py). guard adds it to llama-swap's real answer, or builds the
-whole body when llama-swap has none (no model loaded). Keys with no value are
-omitted:
-
-| `runner.` key | meaning |
-| --- | --- |
-| `vram_mb` | detected total VRAM, all GPUs, MiB |
-| `vram_mb_per_gpu` | the same per card |
-| `vram_planned_mb` | what the plan expects to use (weights + KV + compute) |
-| `gpu` | GPU names (nvidia-smi) |
-| `cache_type_k`, `cache_type_v` | KV cache types in use |
-| `flash_attn` | `on` / `off` / `auto` as passed (see [VRAM-derived settings](#vram-derived-settings)) |
-| `quant` | weight quant parsed from the GGUF file name (`Q6_K`...), absent if the name has none |
-| `vision` | an mmproj is loaded |
-| `gpu_layers`, `batch`, `ubatch` | offload and batch sizes |
-| `slots`, `n_ctx_total`, `n_ctx_per_slot`, `n_ctx_train` | slot count and contexts |
-| `status` | serve.py status (`loading`, `ready`, `error`...) |
-
-`/props` also gets `modalities: {vision, audio: false}` when synthesised.
-
-## VRAM-derived settings
-
-serve.py picks these from the detected VRAM unless you override them:
-
-- **KV cache type**: `CACHE_TYPE_K`/`CACHE_TYPE_V` (or `/app/cache_type`) win.
-  `CACHE_TYPE_K=CACHE_TYPE_V=auto` (opt-in; the registry default stays `q8_0`)
-  picks the highest precision of f16, q8_0, q4_0 whose context fits
-  the budget (f16 needs `CACHE_F16_MIN_CTX`, default 65536; q8_0 needs
-  `CACHE_Q8_MIN_CTX`, default 24576; else q4_0). The thresholds are policy, not
-  measurements.
-- **Flash attention**: a quantised V cache needs it, so it is passed as
-  `--flash-attn on` then (the form is taken from the binary's `--help`: a value
-  `on|off|auto` on current builds, bare flag on older ones). `FLASH_ATTN=on|off|auto`
-  overrides; `auto` passes nothing.
-- **GPU layers**: `GPU_LAYERS` wins. Otherwise 99 while the weights fit,
-  and a partial offload (`--gpu-layers N`, layers estimated from file size) when
-  they exceed the VRAM left after the KV minimum and compute buffers.
-  `GPU_LAYERS=99` (the registry default) means "as many as fit".
-- **Batch**: `BATCH_SIZE` wins; else capped by ctx, ubatch and a cap that is
-  4096 on cards of 24 GiB or more, 2048 from 12 GiB, else 1024 (UNVERIFIED tiers).
-- **KV cost for Gemma 4**: a Gemma 4 without a measured `kv_mib_per_1k` uses
-  the GGUF maths times 2.4 (the 12B's measured/computed ratio; UNVERIFIED for
-  the 31B, needs a ctx sweep on a GPU), on any number of cards. `KV_FACTOR=1`
-  turns it off. The OOM retry stays the backstop.
-
 ## Using it from SillyTavern
 
 **Text generation** — Chat Completion → Custom (OpenAI-compatible):
 
 - Custom Endpoint (Base URL): `https://<your-tunnel>/v1`
-- API key: the rental's token (see [API auth](#api-auth))
+- API key: anything non-empty
 - Pick the model from the list. The number of parallel slots is chosen per
   model (see [Slots](#slots)).
 

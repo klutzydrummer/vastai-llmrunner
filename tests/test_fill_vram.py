@@ -12,9 +12,9 @@ SRC=open(os.path.join(ROOT,'serve.py')).read()
 NS={'math':math,'os':os,'OOM_MIN_CTX':8192}
 for n in ast.parse(SRC).body:
     if isinstance(n,ast.FunctionDef) and n.name in ('kv_layout','kv_ctx_budget','draft_compute_bytes','co_ctx_ok',
-                                                    'auto_budget_cap','plan_slots','oom_shrink','tensor_split','offload_plan','uncalib_factor','choose_cache_type'):
+                                                    'auto_budget_cap','plan_slots','oom_shrink','tensor_split'):
         exec(compile(ast.Module([n],[]),'serve.py','exec'),NS)
-NS.update(EB={'f16':2.0,'q8_0':1.0625,'q4_0':0.5},MIN_KV_MB=2048,UNCALIB_KV_FACTOR=2.4,MAX_SLOTS=8,MIN_SLOT_CTX=2048,CO_MIN_RP_CTX=16384)
+NS.update(MAX_SLOTS=8,MIN_SLOT_CTX=2048,CO_MIN_RP_CTX=16384)
 a=SRC.index('ndev=max(len(vrams),1);rem=');b=SRC.index('\n',SRC.index('ctx_budget=int(os.environ.get'))
 BLOCK=SRC[a:b]
 MIB=1048576
@@ -43,7 +43,7 @@ def budget(vram=A6000,reserve=0,env=None,ct='q8_0',ctv='q8_0',draft=True):
     ns=dict(NS,vrams=[vram],tv=vram,wm=12669645440/MIB*1.05,pm2=175115840/MIB*1.02,
             pdraft=465109248/MIB*1.05 if draft else 0,pembed=0.0,pco=reserve,cf=0.12,
             nh=16,ffn=15360,mmp='',meta=gemma12b_meta(),arch='gemma4',nl=48,nkv=48,nk=8,hd=240,
-            eb=1.0625,ct='q8_0' if ct=='auto' else ct,ctv='q8_0' if ctv=='auto' else ctv,ct_auto=(ct=='auto'))
+            eb=1.0625,ct=ct,ctv=ctv)
     e={'KV_MIB_PER_1K':str(CALIB),'CTX_SIZE':'0','UBATCH_SIZE':'0','SWA_FULL':'0'};e.update(env or {})
     with mock.patch.dict(os.environ,e),contextlib.redirect_stdout(io.StringIO()): exec(BLOCK,ns)
     return ns
@@ -102,11 +102,9 @@ class Fill(unittest.TestCase):
         self.assertLess(A6000-25973,CO_Q4); self.assertGreaterEqual(A6000-25973,CO_Q4_8K)
     def test_uncalibrated_uses_own_maths(self):
         ns=budget(env={'KV_MIB_PER_1K':''})
-        # Gemma 4 without a measured cost: GGUF maths / UNCALIB_KV_FACTOR (UNVERIFIED for 31B)
-        own=NS['kv_ctx_budget'](ns['kv_bytes']/2.4,ns['kv_lay'],1.0625,ns['ub'],48,48,8,240)//512*512
+        own=NS['kv_ctx_budget'](ns['kv_bytes'],ns['kv_lay'],1.0625,ns['ub'],48,48,8,240)//512*512
         self.assertEqual(ns['ctx_budget'],own)
-        raw=budget(env={'KV_MIB_PER_1K':'','KV_FACTOR':'1'})
-        self.assertGreater(raw['ctx_budget'],own)                   # factor off: raw maths undercounts, OOM retry is the backstop
+        self.assertGreater(own,budget()['ctx_budget'])              # own maths undercounts: OOM retry is the backstop
     def test_calibration_only_at_its_cache_type(self):
         self.assertEqual(budget(ct='f16',ctv='f16')['kv_mib_1k'],0.0)
         self.assertEqual(budget(env={'KV_MIB_PER_1K':'junk'})['kv_mib_1k'],0.0)
@@ -147,7 +145,7 @@ def multi31b(vrams,mm=1200,draft=500,env=None):
     """Planner block on a fake multi-GPU box with a 31B-like model: 60 layers, 32
     heads, ffn 21504, Q6_K ~25.2 GB (geometry from the task brief, not a real
     GGUF header: kv_layout falls to the flat/uniform maths), no kv_mib_per_1k."""
-    ns=dict(NS,vrams=vrams,tv=sum(vrams),wm=25200*1e6/MIB*1.05,pm2=mm*1.02,pdraft=draft*1.05,pembed=0.0,pco=0.0,cf=0.12,ct_auto=False,
+    ns=dict(NS,vrams=vrams,tv=sum(vrams),wm=25200*1e6/MIB*1.05,pm2=mm*1.02,pdraft=draft*1.05,pembed=0.0,pco=0.0,cf=0.12,
             nh=32,ffn=21504,mmp='',meta=G31_META,arch='gemma4',nl=60,nkv=60,nk=8,hd=128,eb=1.0625,ct='q8_0',ctv='q8_0')
     e={'KV_MIB_PER_1K':'','CTX_SIZE':'0','UBATCH_SIZE':'0','SWA_FULL':'0'};e.update(env or {})
     out=io.StringIO()
@@ -167,10 +165,9 @@ class MultiGpu(unittest.TestCase):
         per_card=(fixed+kv_mib)/4+512
         self.assertLessEqual(per_card,self.V[0]*0.97-0)
     def test_single_card_unchanged(self):
-        # the fill itself is unchanged; the Gemma 4 factor now applies on one card too (UNVERIFIED for 31B)
-        ns=multi31b([49140])
+        ns=multi31b([49140]); self.assertNotIn('uncalibrated',ns['log'])
         self.assertEqual(ns['kv_bytes'],ns['fill_kv_mb'](49140,ns['wm']+ns['pm2']+ns['pdraft']+ns['compute_total']/MIB,0)*MIB)
-        self.assertAlmostEqual(ns['kv_bytes_uncal'],ns['kv_bytes']/NS_FACTOR)
+        self.assertEqual(ns['kv_bytes_uncal'],ns['kv_bytes'])
     def test_multi_fill_formula(self):
         f=multi31b(self.V)['fill_kv_mb_multi']
         self.assertEqual(f(self.V,1000,0),4*(11264-1024)-4*512-1000)

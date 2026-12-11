@@ -347,7 +347,7 @@ async def _terminal_ws_handler(websocket):
 def _start_terminal_server():
     async def _serve():
         import websockets as _ws
-        async with _ws.serve(_terminal_ws_handler, '127.0.0.1', 5006):
+        async with _ws.serve(_terminal_ws_handler, '0.0.0.0', 5006):
             await asyncio.Future()
     asyncio.run(_serve())
 
@@ -1175,6 +1175,6 @@ setInterval(loadLog,2000);setInterval(loadPS,10000);
 </script></body></html>'''
         self.ok(html.encode(),'text/html')
 
-print('[cfgedit] starting on 127.0.0.1:5005',flush=True)
+print('[cfgedit] starting on 0.0.0.0:5005',flush=True)
 threading.Thread(target=_start_terminal_server,daemon=True).start()
-HTTPServer(('127.0.0.1',5005),H).serve_forever()
+HTTPServer(('0.0.0.0',5005),H).serve_forever()

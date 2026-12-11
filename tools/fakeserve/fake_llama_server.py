@@ -201,15 +201,7 @@ def print_version():
     print(VERSION_TEXT,file=sys.stderr,flush=True)
     sys.exit(0)
 
-HELP_TEXT=('----- common params -----\n'
-           '-fa,   --flash-attn [on|off|auto]       set Flash Attention use (default: auto)\n'
-           '-ctk,  --cache-type-k TYPE              KV cache data type for K\n'
-           '--fit [on|off]                          adjust unset arguments to fit in device memory\n')
-# HELP_TEXT mirrors the shape of current llama-server --help; the exact text is
-# UNVERIFIED against the real binary (no GPU box, official docs unreachable).
-
 def main(argv=None):
-    if '--help' in (sys.argv[1:] if argv is None else argv): print(HELP_TEXT); sys.exit(0)
     if '--version' in (sys.argv[1:] if argv is None else argv): print_version()
     ap=argparse.ArgumentParser(description='fake llama-server (loopback only)')
     ap.add_argument('--port',type=int,default=int(os.environ.get('FAKE_PORT') or 0))

@@ -37,7 +37,7 @@ def _env_params():
 # beats params.json and the MODEL_URL* env vars for the model list.
 REGISTRY_FILE = os.environ.get("MODELS_FILE", "/tmp/models.json")
 REGISTRY_GOOD = "/app/models.json.good"
-CACHE_TYPES = {"auto","f32","f16","bf16","q8_0","q4_0","q4_1","iq4_nl","q5_0","q5_1"}
+CACHE_TYPES = {"f32","f16","bf16","q8_0","q4_0","q4_1","iq4_nl","q5_0","q5_1"}
 # registry knob -> env var serve.py reads
 KNOBS = {"cache_type_k":"CACHE_TYPE_K","cache_type_v":"CACHE_TYPE_V","ctx_size":"CTX_SIZE",
          "gpu_layers":"GPU_LAYERS","fit":"FIT","ctx_overflow":"CTX_OVERFLOW","no_mtp":"NO_MTP",

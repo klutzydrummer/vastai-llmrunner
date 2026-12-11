@@ -1,6 +1,6 @@
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-import hmac,http.client,json,os,re,secrets,stat,time,urllib.parse
+import http.client,json,os,re,time,urllib.parse
 
 UPSTREAM_HOST='localhost'
 UPSTREAM_PORT=8080
@@ -17,45 +17,6 @@ MODELS_PATH='/v1/models'
 EXPOSE_ACTIVE_ONLY_FILE='/app/expose_active_only'
 TRUTHY={'1','true','yes','on'}
 _cache={}
-# ── API auth ──────────────────────────────────────────────────────────────────
-# Every request needs `Authorization: Bearer <token>`. The token is random per
-# boot (32 bytes of os.urandom, hex), kept in a root-0600 file and fetched by
-# the operator over ssh (`ssh -p <port> root@<host> cat /app/api_token`); it is
-# never in the repo, the env or the logs. Caddy (:5000) asks guard `/__auth`
-# (forward_auth) before routing ANYTHING, editor and terminal included, and
-# guard checks again on its own port. AUTH_TOKEN stays None (open) only when
-# the module is imported without init_auth(), as the unit tests do; __main__
-# always calls it. No path is open: nothing (deadman, init.sh, RTR) needs one,
-# they all talk to llama-swap or RTR on loopback directly. Only a CORS
-# preflight (a browser sends none of its headers on it) is answered without
-# the token; it carries no data and the real POST still needs the token.
-TOKEN_FILE=os.environ.get('API_TOKEN_FILE','/app/api_token')
-AUTH_PATH='/__auth'
-AUTH_TOKEN=None
-
-def init_auth(path=None):
-    """Create the token file (0600, O_EXCL, so an existing one is reused) and
-    load it into AUTH_TOKEN. Returns the path; never prints the token."""
-    global AUTH_TOKEN
-    path=path or TOKEN_FILE
-    d=os.path.dirname(path)
-    if d: os.makedirs(d,exist_ok=True)
-    try:
-        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,'w') as f: f.write(secrets.token_hex(32)+'\n')
-    except FileExistsError: pass
-    os.chmod(path,stat.S_IRUSR|stat.S_IWUSR)
-    tok=open(path).read().strip()
-    if len(tok)<64: raise SystemExit('api token file is too short; refusing to start')
-    AUTH_TOKEN=tok
-    return path
-
-def token_ok(header):
-    """Constant-time check of an Authorization header value."""
-    if AUTH_TOKEN is None: return True
-    h=header or ''
-    if h[:7].lower()!='bearer ': return False
-    return hmac.compare_digest(h[7:].strip().encode(),AUTH_TOKEN.encode())
 # Media routing (spec-v2 §1.2): chat requests for the pseudo-model below go to
 # RTR (rtr.py, loopback only). While RTR swaps the RP out for a media model,
 # other generation requests wait here, up to SWAP_HOLD_S, then get a 503.
@@ -223,35 +184,6 @@ def load_props():
     try: return json.loads(open(STATUS).read())
     except: return {}
 
-def runner_info(p=None):
-    """The `runner` block: what the llama.cpp API does not say, read from
-    serve.py's /tmp/serve_status.json (None keys are dropped). Contract in
-    README "Runner info in /props". vram_mb is the detected TOTAL of all GPUs;
-    vram_planned_mb is what the plan expects to use."""
-    p=load_props() if p is None else p
-    if not p: return None
-    ctx=p.get('ctx',4096); par=p.get('par',1) or 1
-    per=p.get('n_ctx_per_slot',ctx//par)
-    r={'vram_mb':p.get('vram_total_mb'),'vram_mb_per_gpu':p.get('vrams_mb'),
-       'vram_planned_mb':p.get('vram_mb'),'gpu':p.get('gpus'),
-       'cache_type_k':p.get('cache_type_k'),'cache_type_v':p.get('cache_type_v'),
-       'flash_attn':p.get('flash_attn'),'quant':p.get('quant'),'vision':bool(p.get('vision')),
-       'gpu_layers':p.get('gpu_layers'),'batch':p.get('batch'),'ubatch':p.get('ubatch'),
-       'slots':par,'n_ctx_total':ctx,'n_ctx_per_slot':per,'n_ctx_train':p.get('n_ctx_train'),
-       'status':p.get('status')}
-    return {k:v for k,v in r.items() if v is not None}
-
-def with_runner(path,raw):
-    """raw JSON body of an upstream /props or model/info answer with the
-    `runner` key added; the body unchanged when it is not a JSON object or
-    there is no status yet. /slots is a list, so it has no room for it."""
-    if path=='/slots': return raw
-    try:
-        d=json.loads(raw); r=runner_info()
-        if not isinstance(d,dict) or not r: return raw
-        d['runner']=r; return json.dumps(d).encode()
-    except Exception: return raw
-
 def synth(path):
     p=load_props()
     if not p: return None
@@ -267,14 +199,11 @@ def synth(path):
               for i in range(par)]
     elif path=='/props':
         body={'total_slots':par,'model_path':mid,'chat_template':'',
-              'modalities':{'vision':bool(p.get('vision')),'audio':False},
               'default_generation_settings':{'n_ctx':per}}
     else:
         body={'id':mid,'object':'model','owned_by':'llamacpp',
               'n_ctx':ctx,'n_ctx_train':train,
               'meta':{'n_ctx_train':train,'n_ctx':ctx}}
-    r=runner_info(p)
-    if r and path!='/slots': body['runner']=r
     return json.dumps(body).encode()
 
 class G(BaseHTTPRequestHandler):
@@ -282,16 +211,6 @@ class G(BaseHTTPRequestHandler):
     def end_headers(self):
         for k,v in self._cors: self.send_header(k,v)
         super().end_headers()
-    def parse_request(self):
-        # the auth gate: runs before any do_* handler, for every method and path
-        if not super().parse_request(): return False
-        if self.command=='OPTIONS' and self.path.split('?')[0] in GEN_PATHS \
-           and self.headers.get('Access-Control-Request-Method'): return True
-        if token_ok(self.headers.get('Authorization')): return True
-        self.send_response(401); self.send_header('WWW-Authenticate','Bearer')
-        self.send_header('Content-Length','0'); self.send_header('Connection','close')
-        super().end_headers(); self.close_connection=True
-        return False
     def log_message(self,fmt,*a):
         print(f'[guard] {self.address_string()} {fmt%a}',flush=True)
     def buf_send(self,status,hdrs,body):
@@ -326,10 +245,10 @@ class G(BaseHTTPRequestHandler):
                 raw=r.read()
                 if r.status==200:
                     _cache[path]=(r.status,list(r.getheaders()),raw)
-                    self.buf_send(r.status,r.getheaders(),with_runner(path,raw))
+                    self.buf_send(r.status,r.getheaders(),raw)
                 else:
                     if path in _cache:
-                        s,h,b=_cache[path]; self.buf_send(s,h,with_runner(path,b))
+                        s,h,b=_cache[path]; self.buf_send(s,h,b)
                     else:
                         sv=synth(path)
                         if sv: self.buf_send(200,[('Content-Type','application/json')],sv)
@@ -350,10 +269,7 @@ class G(BaseHTTPRequestHandler):
             except: pass
     def read_body(self):
         return self.rfile.read(int(self.headers.get('Content-Length',0)))
-    def do_GET(self):
-        if self.path.split('?')[0]==AUTH_PATH:   # Caddy forward_auth probe: the gate already passed
-            self.send_response(204); self.send_header('Content-Length','0'); self.end_headers(); return
-        self.forward()
+    def do_GET(self):    self.forward()
     def do_OPTIONS(self):
         # CORS preflight for the media route. Its path is the chat path, so any
         # preflight there from an allowed origin is answered here; others go upstream.
@@ -404,6 +320,5 @@ class G(BaseHTTPRequestHandler):
         self.forward(body)
 
 if __name__=='__main__':
-    print(f'[guard] api token file: {init_auth()} (root 0600)',flush=True)
-    print('[guard] starting on 127.0.0.1:8081',flush=True)
-    ThreadedHTTPServer((os.environ.get('GUARD_BIND','127.0.0.1'),8081),G).serve_forever()
+    print('[guard] starting on 0.0.0.0:8081',flush=True)
+    ThreadedHTTPServer(('0.0.0.0',8081),G).serve_forever()
